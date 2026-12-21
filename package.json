@@ -8,6 +8,7 @@
     "dev:client": "vite --config client/vite.config.mjs",
     "build": "cd backend && mkdir -p dist && touch dist/.gitkeep && wails build",
     "build:client": "vite build --config client/vite.config.mjs",
+    "test:client": "node --test client/src/lib/*.test.ts",
     "test": "cd backend && mkdir -p dist && touch dist/.gitkeep && go test ./..."
   },
   "dependencies": {
