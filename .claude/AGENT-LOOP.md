@@ -1,4 +1,4 @@
-# Stitch agent loop
+# Stitch agent loop (dev tooling, not part of the app)
 
 Four Claude Code subagents drive development of Stitch:
 
