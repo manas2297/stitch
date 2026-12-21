@@ -55,3 +55,6 @@ pids/
 # Optional: Antigravity AI workspace files
 .agents/
 .gemini/
+
+# agent loop artifacts
+.claude/runs/
