@@ -38,3 +38,14 @@ func TestRunCmdTimeoutNotTriggered(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 }
+
+func TestRunCmdTimeoutGrandchildHoldsPipes(t *testing.T) {
+	start := time.Now()
+	res := RunCmdTimeout("sleep 30 & wait", "", 200*time.Millisecond)
+	if res.Success || res.Stderr != "command timed out" {
+		t.Fatalf("expected timeout, got %+v", res)
+	}
+	if el := time.Since(start); el > 2500*time.Millisecond {
+		t.Fatalf("took too long: %v", el)
+	}
+}

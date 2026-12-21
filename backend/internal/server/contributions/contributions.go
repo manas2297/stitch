@@ -84,8 +84,8 @@ func HandleGetGitHubContributions(w http.ResponseWriter, r *http.Request) {
 	quarter := now.AddDate(0, 0, -90).Format(time.RFC3339)
 
 	cleanGql := strings.Join(strings.Fields(query), " ")
-	gqlRes := shell.RunCmd(fmt.Sprintf(`gh api graphql -f query='%s' -f login='%s' -f month='%s' -f quarter='%s'`,
-		cleanGql, username, month, quarter), "")
+	gqlRes := shell.RunCmdTimeout(fmt.Sprintf(`gh api graphql -f query='%s' -f login='%s' -f month='%s' -f quarter='%s'`,
+		cleanGql, username, month, quarter), "", 90*time.Second)
 	if !gqlRes.Success {
 		helpers.WriteJSONError(w, "Failed to fetch contribution graph.", http.StatusInternalServerError)
 		return

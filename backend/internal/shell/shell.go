@@ -39,6 +39,7 @@ func RunCmdTimeout(command string, workingDir string, d time.Duration) Result {
 
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.WaitDelay = waitDelay
+	setProcessGroup(cmd)
 	if workingDir != "" {
 		cmd.Dir = workingDir
 	}
@@ -74,7 +75,7 @@ func RunCmdTimeout(command string, workingDir string, d time.Duration) Result {
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
 		return Result{Success: false, Stderr: "command timed out", Code: 1}
 	}
 	code := 0

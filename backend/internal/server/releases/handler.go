@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"stitch/internal/config"
 	"stitch/internal/server/helpers"
@@ -115,19 +116,19 @@ func HandlePostReleaseCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		pushRes := shell.RunCmd(fmt.Sprintf(`git push origin "%s"`, body.Tag), absPath)
+		pushRes := shell.RunCmdTimeout(fmt.Sprintf(`git push origin "%s"`, body.Tag), absPath, releaseTimeout)
 		if !pushRes.Success {
 			helpers.WriteJSONError(w, fmt.Sprintf("Failed to push tag: %s", pushRes.Stderr), http.StatusInternalServerError)
 			return
 		}
 
-		ghRes := shell.RunCmd(fmt.Sprintf(`gh release create "%s" --title "%s" --notes "%s" --repo "%s/%s"`, body.Tag, body.Tag, body.Notes, body.Owner, body.Name), absPath)
+		ghRes := shell.RunCmdTimeout(fmt.Sprintf(`gh release create "%s" --title "%s" --notes "%s" --repo "%s/%s"`, body.Tag, body.Tag, body.Notes, body.Owner, body.Name), absPath, releaseTimeout)
 		if !ghRes.Success {
 			helpers.WriteJSONError(w, fmt.Sprintf("Created tag but failed to create GitHub release: %s", ghRes.Stderr), http.StatusInternalServerError)
 			return
 		}
 	} else {
-		ghRes := shell.RunCmd(fmt.Sprintf(`gh release create "%s" --title "%s" --notes "%s" --repo "%s/%s"`, body.Tag, body.Tag, body.Notes, body.Owner, body.Name), "")
+		ghRes := shell.RunCmdTimeout(fmt.Sprintf(`gh release create "%s" --title "%s" --notes "%s" --repo "%s/%s"`, body.Tag, body.Tag, body.Notes, body.Owner, body.Name), "", releaseTimeout)
 		if !ghRes.Success {
 			helpers.WriteJSONError(w, fmt.Sprintf("Failed to create GitHub release: %s", ghRes.Stderr), http.StatusInternalServerError)
 			return
@@ -136,3 +137,6 @@ func HandlePostReleaseCreate(w http.ResponseWriter, r *http.Request) {
 
 	helpers.WriteJSONResponse(w, map[string]interface{}{"success": true})
 }
+
+// releaseTimeout bounds git push and gh release create, which can be slow.
+const releaseTimeout = 5 * time.Minute
