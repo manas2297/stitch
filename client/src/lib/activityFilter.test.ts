@@ -56,3 +56,35 @@ test('nextSort cycles asc -> desc -> reset and restarts on a new key', () => {
   assert.equal(nextSort(d, 'title'), null);
   assert.deepEqual(nextSort(d, 'repo'), { key: 'repo', dir: 'asc' });
 });
+test('search: #number matches numerically, ignoring leading zeros', () => {
+  assert.deepEqual(nums(filterItems(items, '#012')), [12]);
+  assert.deepEqual(nums(filterItems(items, '  #12  ')), [12]);
+  assert.deepEqual(nums(filterItems(items, '#abc')), []);
+});
+test('search: lone @ and # match everything', () => {
+  assert.equal(filterItems(items, '@').length, 4);
+  assert.equal(filterItems(items, '#').length, 4);
+  assert.deepEqual(nums(filterItems(items, '@ dark')), [7]);
+});
+test('search: special characters are treated literally', () => {
+  const special = [
+    { title: 'Fix (parser) [v2].x', number: 1 },
+    { title: 'Other', number: 2 },
+  ];
+  assert.deepEqual(filterItems(special, '(parser)').map((i) => i.number), [1]);
+  assert.deepEqual(filterItems(special, '[v2]').map((i) => i.number), [1]);
+  assert.deepEqual(filterItems(special, '.x').map((i) => i.number), [1]);
+  assert.deepEqual(filterItems(special, '.*'), []);
+});
+test('sort: equal keys keep original order in both directions', () => {
+  const ties = [
+    { title: 'same', number: 1, createdAt: '2026-01-01T00:00:00Z' },
+    { title: 'Same', number: 2, createdAt: '2026-01-01T00:00:00Z' },
+    { title: 'SAME', number: 3, createdAt: '2026-01-01T00:00:00Z' },
+  ];
+  for (const key of ['title', 'created'] as const) {
+    for (const dir of ['asc', 'desc'] as const) {
+      assert.deepEqual(sortItems(ties, { key, dir }).map((i) => i.number), [1, 2, 3]);
+    }
+  }
+});

@@ -16,7 +16,7 @@ export interface SortState {
 /**
  * Whitespace-separated terms, all of which must match (AND):
  *   @name  author login contains name
- *   #123   issue/PR number equals 123
+ *   #123   issue/PR number equals 123 (numeric, so #012 matches 12)
  *   word   title contains word (case-insensitive)
  */
 export function matchesSearch(item: ActivityItem, query: string): boolean {
@@ -31,7 +31,8 @@ export function matchesSearch(item: ActivityItem, query: string): boolean {
     }
     if (t.startsWith('#')) {
       const n = t.slice(1);
-      return n === '' || String(item.number ?? '') === n;
+      if (n === '') return true;
+      return /^\d+$/.test(n) && item.number != null && Number(n) === item.number;
     }
     return title.includes(t);
   });

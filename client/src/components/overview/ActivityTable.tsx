@@ -21,13 +21,13 @@ import { AgeBadge } from '@/components/ui/AgeBadge';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { filterItems, nextSort, sortItems, type SortKey, type SortState } from '@/lib/activityFilter';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { filterItems, nextSort, sortItems, type SortKey, type SortState } from '@/lib/activityFilter';
 
 const ROWS_PER_PAGE = 8;
 const ALL = 'all';
@@ -150,10 +150,18 @@ export default function ActivityTable({
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);
 
-  const filterByRepo = (items: any[]) =>
-    selectedRepo === ALL ? items : items.filter((i) => i.repository?.name?.toLowerCase() === selectedRepo.toLowerCase());
-  const filteredPrs = useMemo(() => filterItems(filterByRepo(prs), query), [prs, selectedRepo, query]);
-  const filteredIssues = useMemo(() => filterItems(filterByRepo(issues), query), [issues, selectedRepo, query]);
+  const filteredPrs = useMemo(() => {
+    const byRepo =
+      selectedRepo === ALL ? prs : prs.filter((i) => i.repository?.name?.toLowerCase() === selectedRepo.toLowerCase());
+    return filterItems(byRepo, query);
+  }, [prs, selectedRepo, query]);
+  const filteredIssues = useMemo(() => {
+    const byRepo =
+      selectedRepo === ALL
+        ? issues
+        : issues.filter((i) => i.repository?.name?.toLowerCase() === selectedRepo.toLowerCase());
+    return filterItems(byRepo, query);
+  }, [issues, selectedRepo, query]);
 
   const unsorted = kind === 'prs' ? filteredPrs : filteredIssues;
   const items = useMemo(() => sortItems(unsorted, sort), [unsorted, sort]);
@@ -162,7 +170,8 @@ export default function ActivityTable({
     setPage(0);
   };
   const totalPages = Math.max(1, Math.ceil(items.length / ROWS_PER_PAGE));
-  const start = page * ROWS_PER_PAGE;
+  const safePage = Math.min(page, totalPages - 1);
+  const start = safePage * ROWS_PER_PAGE;
   const end = Math.min(start + ROWS_PER_PAGE, items.length);
   const visible = items.slice(start, end);
   const noun = kind === 'prs' ? 'pull requests' : 'issues';
@@ -217,26 +226,26 @@ export default function ActivityTable({
             )}
           </div>
           <div className="flex items-center gap-2">
-          <Filter className="text-muted-foreground size-4 shrink-0" />
-          <Select
-            value={selectedRepo}
-            onValueChange={(v) => {
-              setSelectedRepo(v);
-              setPage(0);
-            }}
-          >
-            <SelectTrigger className="w-full sm:w-60" aria-label="Filter by repository">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All Repositories ({repoNames.length})</SelectItem>
-              {repoNames.map((name) => (
-                <SelectItem key={name} value={name}>
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            <Filter className="text-muted-foreground size-4 shrink-0" />
+            <Select
+              value={selectedRepo}
+              onValueChange={(v) => {
+                setSelectedRepo(v);
+                setPage(0);
+              }}
+            >
+              <SelectTrigger className="w-full sm:w-60" aria-label="Filter by repository">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All Repositories ({repoNames.length})</SelectItem>
+                {repoNames.map((name) => (
+                  <SelectItem key={name} value={name}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         </div>
       </div>
@@ -346,10 +355,10 @@ export default function ActivityTable({
               <strong className="text-foreground">{items.length}</strong> {noun}
             </span>
             <Pagination
-              page={page}
+              page={safePage}
               totalPages={totalPages}
-              onPrev={() => setPage((p) => Math.max(0, p - 1))}
-              onNext={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              onPrev={() => setPage(Math.max(0, safePage - 1))}
+              onNext={() => setPage(Math.min(totalPages - 1, safePage + 1))}
             />
           </div>
         </>
