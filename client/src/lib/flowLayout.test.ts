@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { STEP_HEIGHT, flowLayout, type FlowSpot } from './flowLayout.ts';
 
-const WIDE = 1000; // three columns
+const WIDE = 760; // three columns
 
 test('rows alternate direction, so neighbours in the chain are neighbours on screen', () => {
   const { spots, nodeWidth } = flowLayout(7, WIDE, STEP_HEIGHT);
@@ -12,7 +12,7 @@ test('rows alternate direction, so neighbours in the chain are neighbours on scr
 });
 
 test('every edge is straight and leaves the side facing the next node', () => {
-  for (const width of [388, 700, WIDE, 1600]) {
+  for (const width of [340, 500, WIDE, 1600]) {
     const { spots } = flowLayout(12, width, STEP_HEIGHT);
     const facing = (a: FlowSpot, b: FlowSpot) => (b.y > a.y ? ['bottom', 'top'] : b.x > a.x ? ['right', 'left'] : ['left', 'right']);
     for (let i = 1; i < spots.length; i++) {
@@ -27,7 +27,7 @@ test('a narrow canvas is one column that fits', () => {
   const { spots, nodeWidth, width } = flowLayout(4, 340, STEP_HEIGHT);
   assert.equal(new Set(spots.map((s) => s.x)).size, 1);
   assert.ok(spots[0].x + nodeWidth <= 340);
-  assert.equal(width, 340);
+  assert.ok(width <= 340);
 });
 
 test('the height covers a tall last node', () => {

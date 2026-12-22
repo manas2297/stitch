@@ -1,8 +1,10 @@
-export const STEP_HEIGHT = 118;
-const STEP_WIDTH = 220;
-const MAX_SINGLE_WIDTH = 360;
-const GAP_X = 84;
-const GAP_Y = 56;
+/** Diameter of a node's circle, which sits at the top centre of the node with its text below. */
+export const CIRCLE = 76;
+export const STEP_HEIGHT = CIRCLE + 58;
+const STEP_WIDTH = 168;
+const MAX_SINGLE_WIDTH = 260;
+const GAP_X = 40;
+const GAP_Y = 48;
 const PAD = 16;
 /** Room under the last row for the zoom controls. */
 const CONTROLS = 48;

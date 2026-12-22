@@ -11,6 +11,7 @@ import {
   useReactFlow,
   type Edge,
   type EdgeProps,
+  type MiniMapNodeProps,
   type Node,
   type NodeProps,
 } from '@xyflow/react';
@@ -29,7 +30,7 @@ import {
   type SessionPR,
   type UsagePrompt,
 } from '@/lib/claudeUsage';
-import { STEP_HEIGHT, flowLayout, type FlowSpot } from '@/lib/flowLayout';
+import { CIRCLE, STEP_HEIGHT, flowLayout, type FlowSpot } from '@/lib/flowLayout';
 import { cn } from '@/lib/utils';
 import { PROMPT_LEVELS, formatCount, formatDate, formatShortDate } from './format';
 
@@ -40,13 +41,15 @@ const MINIMAP_FROM = 560;
 const REVEAL_GAP = 56;
 const OUTCOME = 'outcome';
 
-const NODE = 'bg-card flex size-full min-w-0 flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left shadow-sm';
+const CIRCLE_STYLE =
+  'bg-card relative flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-full border-2 shadow-sm transition-colors';
 
 const LEVEL_COLOR = { heavy: 'var(--warning)', veryHeavy: 'var(--destructive)' };
-const LEVEL_NODE = {
-  heavy: 'border-warning/50 bg-[color-mix(in_srgb,var(--warning)_8%,var(--card))]',
-  veryHeavy: 'border-destructive/50 bg-[color-mix(in_srgb,var(--destructive)_10%,var(--card))]',
+const LEVEL_CIRCLE = {
+  heavy: 'border-warning bg-[color-mix(in_srgb,var(--warning)_12%,var(--card))]',
+  veryHeavy: 'border-destructive bg-[color-mix(in_srgb,var(--destructive)_14%,var(--card))]',
 };
+const LEVEL_TEXT = { heavy: 'text-warning', veryHeavy: 'text-destructive' };
 
 /** React Flow's own colours, mapped to the app's tokens. */
 const THEME = {
@@ -84,7 +87,7 @@ export default function FlowGraph({ flow, title, median }: { flow: Flow; title: 
     return () => observer.disconnect();
   }, []);
 
-  const outcomeHeight = Math.max(STEP_HEIGHT, 48 + 20 * flow.prs.length);
+  const outcomeHeight = Math.max(STEP_HEIGHT, CIRCLE + 40 + 20 * flow.prs.length);
   const layout = useMemo(
     () => flowLayout(flow.steps.length + 1, width, outcomeHeight),
     [flow.steps.length, width, outcomeHeight],
@@ -131,9 +134,9 @@ export default function FlowGraph({ flow, title, median }: { flow: Flow; title: 
             <MiniMap<FlowNode>
               pannable
               className="rounded-md border"
-              style={{ width: 120, height: 120 }}
+              style={{ width: 96, height: 96 }}
               nodeColor={miniMapColor}
-              nodeBorderRadius={12}
+              nodeComponent={MiniMapCircle}
             />
           )}
         </ReactFlow>
@@ -183,9 +186,13 @@ function miniMapColor({ data }: FlowNode): string {
 
 const POSITION = { left: Position.Left, right: Position.Right, top: Position.Top, bottom: Position.Bottom };
 
+function MiniMapCircle({ x, y, width, color }: MiniMapNodeProps) {
+  return <circle cx={x + width / 2} cy={y + CIRCLE / 2} r={CIRCLE / 2 + 8} fill={color} />;
+}
+
+/** Where an edge attaches: on the circle at the sides and top, under the text at the bottom. */
 function Port({ type, side }: { type: 'source' | 'target'; side: FlowSpot['enter'] }) {
-  // Side edges stay level with the steps when the end node is taller.
-  const style = side === 'left' || side === 'right' ? { top: STEP_HEIGHT / 2 } : undefined;
+  const style = side === 'left' || side === 'right' ? { top: CIRCLE / 2, [side]: `calc(50% - ${CIRCLE / 2}px)` } : undefined;
   return <Handle type={type} position={POSITION[side]} style={style} className="pointer-events-none! opacity-0" />;
 }
 
@@ -264,29 +271,38 @@ function StepNode({ data: { step, number, median, prs, last, spot }, positionAbs
           <button
             type="button"
             onFocus={reveal}
-            className={cn(
-              NODE,
-              'hover:border-ring focus-visible:border-ring focus-visible:ring-ring/50 cursor-pointer transition-colors outline-none focus-visible:ring-[3px]',
-              step.level && LEVEL_NODE[step.level],
-            )}
+            className="group flex w-full cursor-pointer flex-col items-center gap-1.5 text-center outline-none"
           >
-            <span className="text-muted-foreground flex w-full items-center gap-1.5 text-xs">
-              <span className="text-foreground font-semibold tabular-nums">
+            <span
+              style={{ width: CIRCLE, height: CIRCLE }}
+              className={cn(
+                CIRCLE_STYLE,
+                step.level && LEVEL_CIRCLE[step.level],
+                'group-hover:border-ring group-focus-visible:border-ring group-focus-visible:ring-ring/50 group-focus-visible:ring-[3px]',
+              )}
+            >
+              <span className="text-lg leading-none font-semibold tabular-nums">
                 <span className="sr-only">Step </span>
                 {number}
               </span>
-              <Icon aria-hidden className="size-3.5 shrink-0" />
-              <span className="sr-only">{kind}</span>
-              <span className="truncate">{formatShortDate(step.time)}</span>
-            </span>
-            <span className={cn('line-clamp-2 text-sm [overflow-wrap:anywhere]', step.command && 'font-mono text-xs')}>{step.text}</span>
-            <span className="mt-auto flex gap-1">
-              {step.level && <LevelBadge level={step.level} />}
+              {step.level ? (
+                <Flame aria-hidden className={cn('size-4', LEVEL_TEXT[step.level])} />
+              ) : (
+                <Icon aria-hidden className="text-muted-foreground size-4" />
+              )}
               {prs.length > 0 && (
-                <Badge variant="green" className="gap-1 px-2 py-0.5 text-[0.65rem]">
-                  <GitPullRequest aria-hidden /> {prs.length === 1 ? `PR #${prs[0].number}` : `${prs.length} PRs`}
+                <Badge variant="green" className="bg-card border-success/50 absolute -top-1.5 left-[70%] border gap-1 px-1.5 py-0.5 text-[0.65rem]">
+                  <GitPullRequest aria-hidden /> {prs.length === 1 ? `#${prs[0].number}` : `${prs.length} PRs`}
                 </Badge>
               )}
+            </span>
+            <span className="flex w-full flex-col text-xs leading-4">
+              <span className="text-muted-foreground truncate">
+                <span className="sr-only">{kind} </span>
+                {step.level && <span className="text-foreground font-semibold">{PROMPT_LEVELS[step.level].label} · </span>}
+                {formatShortDate(step.time)}
+              </span>
+              <span className={cn('line-clamp-2 [overflow-wrap:anywhere]', step.command && 'font-mono text-[0.7rem]')}>{step.text}</span>
             </span>
             <span className="sr-only">
               {formatTokens(step.total)} tokens until the {last ? 'result' : 'next step'}
@@ -380,7 +396,7 @@ function OutcomeNode({ data: { flow, spot }, positionAbsoluteX, positionAbsolute
   return (
     <>
       <Port type="target" side={spot.enter} />
-      <div onFocus={reveal} className="grid" style={{ minHeight: STEP_HEIGHT }}>
+      <div onFocus={reveal}>
         <Outcome flow={flow} />
       </div>
     </>
@@ -390,38 +406,39 @@ function OutcomeNode({ data: { flow, spot }, positionAbsoluteX, positionAbsolute
 function Outcome({ flow }: { flow: Flow }) {
   const opened = openedPRs(flow);
   const elsewhere = flow.prs.filter((pr) => pr.openedElsewhere);
-  const alsoLinked = elsewhere.length > 0 && (
-    <p className="text-muted-foreground flex flex-wrap gap-x-1.5 text-xs">
-      Also linked, opened in another session:
-      {elsewhere.map((pr) => (
-        <PRLink key={pr.url} pr={pr} />
-      ))}
-    </p>
-  );
-  if (opened.length === 0) {
-    return (
-      <div className={cn(NODE, 'text-muted-foreground border-dashed')}>
-        <span className="text-foreground flex items-center gap-1.5 text-sm font-semibold">
-          <CircleDashed aria-hidden className="size-4" /> No PR
-        </span>
-        {alsoLinked || <span className="text-xs">None linked to this session</span>}
-      </div>
-    );
-  }
+  const Icon = opened.length > 0 ? GitPullRequest : CircleDashed;
   return (
-    <div className={cn(NODE, 'border-success/50 bg-[color-mix(in_srgb,var(--success)_8%,var(--card))]')}>
-      <span className="flex items-center gap-1.5 text-sm font-semibold">
-        <GitPullRequest aria-hidden className="text-success size-4" /> {opened.length === 1 ? 'PR' : `${opened.length} PRs`}
-      </span>
-      <ul className="flex flex-col gap-0.5 text-xs">
-        {opened.map((pr) => (
-          <li key={pr.url} className="flex flex-wrap gap-x-1.5">
-            <PRLink pr={pr} />
-            <span className="text-muted-foreground">{prPlace(pr, flow)}</span>
-          </li>
-        ))}
-      </ul>
-      {alsoLinked}
+    <div className="flex flex-col items-center gap-1.5 text-center text-xs leading-4">
+      <div
+        style={{ width: CIRCLE, height: CIRCLE }}
+        className={cn(
+          CIRCLE_STYLE,
+          opened.length > 0
+            ? 'border-success bg-[color-mix(in_srgb,var(--success)_12%,var(--card))]'
+            : 'border-muted-foreground/60 border-dashed',
+        )}
+      >
+        <Icon aria-hidden className={cn('size-5', opened.length > 0 ? 'text-success' : 'text-muted-foreground')} />
+        <span className="font-semibold">{opened.length === 0 ? 'No PR' : opened.length === 1 ? 'PR' : `${opened.length} PRs`}</span>
+      </div>
+      {opened.length > 0 && (
+        <ul className="flex flex-col gap-0.5">
+          {opened.map((pr) => (
+            <li key={pr.url}>
+              <PRLink pr={pr} /> <span className="text-muted-foreground">{prPlace(pr, flow)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {elsewhere.length > 0 && (
+        <p className="text-muted-foreground flex flex-wrap justify-center gap-x-1.5">
+          Also linked, opened in another session:
+          {elsewhere.map((pr) => (
+            <PRLink key={pr.url} pr={pr} />
+          ))}
+        </p>
+      )}
+      {flow.prs.length === 0 && <p className="text-muted-foreground">None linked to this session</p>}
     </div>
   );
 }
