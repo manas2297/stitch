@@ -11,7 +11,7 @@ import (
 )
 
 // HandleGetClaudeUsage returns token and prompt usage from local Claude Code transcripts.
-// Optional query param days=N limits the window (1..3650); default is all time.
+// Optional query param days=N limits the window to the last N local calendar days, today included (1..3650); default is all time.
 func HandleGetClaudeUsage(w http.ResponseWriter, r *http.Request) {
 	var since time.Time
 	if d := r.URL.Query().Get("days"); d != "" {
@@ -20,7 +20,7 @@ func HandleGetClaudeUsage(w http.ResponseWriter, r *http.Request) {
 			helpers.WriteJSONError(w, "days must be between 1 and 3650", http.StatusBadRequest)
 			return
 		}
-		since = time.Now().AddDate(0, 0, -n)
+		since = windowStart(time.Now(), n)
 	}
 	root := os.Getenv("CLAUDE_CONFIG_DIR")
 	if root == "" {

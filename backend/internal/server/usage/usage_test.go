@@ -1,6 +1,8 @@
 package usage
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,5 +109,85 @@ func TestSubagentFilesAndOutOfOrderChunks(t *testing.T) {
 	rep, _ := Analyze(root, time.Time{})
 	if rep.Messages != 2 || rep.Totals.Output != 57 {
 		t.Fatalf("%+v", rep.Totals)
+	}
+}
+
+func TestWindowStart(t *testing.T) {
+	now := time.Date(2026, 3, 10, 15, 4, 5, 0, time.UTC)
+	if got := windowStart(now, 1); !got.Equal(time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("n=1: %v", got)
+	}
+	if got := windowStart(now, 7); !got.Equal(time.Date(2026, 3, 4, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("n=7: %v", got)
+	}
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip("no timezone data")
+	}
+	// Clocks changed on 2026-03-08, inside this window.
+	got := windowStart(time.Date(2026, 3, 10, 0, 30, 0, 0, ny), 7)
+	if !got.Equal(time.Date(2026, 3, 4, 0, 0, 0, 0, ny)) || got.Hour() != 0 {
+		t.Fatalf("dst: %v", got)
+	}
+}
+
+func TestDaysAreLocal(t *testing.T) {
+	old := time.Local
+	time.Local = time.FixedZone("IST", 5*3600+1800)
+	defer func() { time.Local = old }()
+	root := t.TempDir()
+	write(t, root, "projects/p/a.jsonl",
+		`{"type":"user","timestamp":"2026-12-20T20:00:00Z","message":{"content":"late"}}
+{"type":"assistant","timestamp":"2026-12-20T20:00:01Z","requestId":"r","message":{"id":"m","model":"x","usage":{"output_tokens":7}}}
+`)
+	rep, _ := Analyze(root, time.Time{})
+	if len(rep.ByDay) != 1 || rep.ByDay[0].Key != "2026-12-21" || rep.ByDay[0].Prompts != 1 || rep.ByDay[0].Total != 7 {
+		t.Fatalf("%+v", rep.ByDay)
+	}
+}
+
+func TestProjectIsWhereTheSessionStarted(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "projects/p/s.jsonl",
+		`{"type":"user","timestamp":"2026-11-01T10:00:00Z","sessionId":"s","cwd":"/r/a","message":{"content":"old"}}
+{"type":"user","timestamp":"2026-12-20T10:00:00Z","sessionId":"s","cwd":"/r/a/sub","message":{"content":"first  in\nwindow"}}
+{"type":"assistant","timestamp":"2026-12-20T10:00:01Z","sessionId":"s","cwd":"/r/a/sub/deep","requestId":"r","message":{"id":"m","model":"x","usage":{"output_tokens":7}}}
+`)
+	rep, _ := Analyze(root, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	if len(rep.ByProject) != 1 || rep.ByProject[0].Key != "/r/a" || rep.Recent[0].Project != "/r/a" {
+		t.Fatalf("%+v", rep.ByProject)
+	}
+	if s := rep.BySession[0]; s.Project != "/r/a" || s.Title != "first in window" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestSessionTitleSurvivesPromptCap(t *testing.T) {
+	root := t.TempDir()
+	var b strings.Builder
+	start := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < maxPrompts+5; i++ {
+		text := "later"
+		if i == 0 {
+			text = strings.Repeat("é", maxTitleChars+30)
+		}
+		fmt.Fprintf(&b, `{"type":"user","timestamp":%q,"sessionId":"s","message":{"content":%q}}`+"\n",
+			start.Add(time.Duration(i)*time.Second).Format(time.RFC3339), text)
+	}
+	write(t, root, "projects/p/s.jsonl", b.String())
+	rep, _ := Analyze(root, time.Time{})
+	if len(rep.Recent) != maxPrompts || rep.Prompts != maxPrompts+5 {
+		t.Fatalf("prompts: %d of %d", len(rep.Recent), rep.Prompts)
+	}
+	if got := rep.BySession[0].Title; got != strings.Repeat("é", maxTitleChars) {
+		t.Fatalf("title %q", got)
+	}
+}
+
+func TestEmptyReportHasPromptArray(t *testing.T) {
+	rep, _ := Analyze(t.TempDir(), time.Time{})
+	b, err := json.Marshal(rep)
+	if err != nil || !strings.Contains(string(b), `"recentPrompts":[]`) {
+		t.Fatalf("%v %s", err, b)
 	}
 }

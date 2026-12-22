@@ -20,6 +20,7 @@ const (
 	maxPromptChars = 500
 	maxPrompts     = 200
 	maxSessions    = 200
+	maxTitleChars  = 120
 )
 
 // Tokens is a token count split the way the Anthropic API reports it.
@@ -54,6 +55,9 @@ type Bucket struct {
 	Total    int64  `json:"total"`
 	Messages int    `json:"messages"`
 	Prompts  int    `json:"prompts"`
+	// Set on session buckets only.
+	Project string `json:"project,omitempty"`
+	Title   string `json:"title,omitempty"`
 }
 
 type Report struct {
@@ -115,6 +119,15 @@ type reply struct {
 	tok     Tokens
 }
 
+// dayKey is the calendar day in the machine's timezone: Stitch runs locally, so that is the user's day.
+func dayKey(t time.Time) string { return t.Local().Format("2006-01-02") }
+
+// windowStart is the local midnight that begins a window of n calendar days ending on now's day.
+func windowStart(now time.Time, n int) time.Time {
+	y, m, d := now.Date()
+	return time.Date(y, m, d-(n-1), 0, 0, 0, 0, now.Location())
+}
+
 func bucket(m map[string]*Bucket, k string) *Bucket {
 	b, ok := m[k]
 	if !ok {
@@ -156,19 +169,27 @@ func Analyze(root string, since time.Time) (*Report, error) {
 	return a.finish(), nil
 }
 
+// source is the transcript file being read. cwd is the first working directory it records, so a
+// session that later moves into a subfolder still counts as one project.
+type source struct {
+	session, fallbackProject, cwd string
+}
+
 func (a *aggregator) readFile(path string) {
 	f, err := os.Open(path)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	fallbackSession := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	fallbackProject := filepath.Base(filepath.Dir(path))
+	src := source{
+		session:         strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		fallbackProject: filepath.Base(filepath.Dir(path)),
+	}
 	r := bufio.NewReaderSize(f, 1<<20)
 	for {
 		b, err := r.ReadBytes('\n')
 		if len(b) > 0 {
-			a.handle(b, fallbackSession, fallbackProject)
+			a.handle(b, &src)
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -179,7 +200,7 @@ func (a *aggregator) readFile(path string) {
 	}
 }
 
-func (a *aggregator) handle(b []byte, fbSession, fbProject string) {
+func (a *aggregator) handle(b []byte, src *source) {
 	if len(bytes.TrimSpace(b)) == 0 {
 		return
 	}
@@ -188,16 +209,19 @@ func (a *aggregator) handle(b []byte, fbSession, fbProject string) {
 		a.rep.Skipped++
 		return
 	}
+	if src.cwd == "" {
+		src.cwd = l.Cwd
+	}
 	if l.Timestamp.IsZero() || (!a.since.IsZero() && l.Timestamp.Before(a.since)) {
 		return
 	}
 	session := l.SessionID
 	if session == "" {
-		session = fbSession
+		session = src.session
 	}
-	project := l.Cwd
+	project := src.cwd
 	if project == "" {
-		project = fbProject
+		project = src.fallbackProject
 	}
 	switch l.Type {
 	case "assistant":
@@ -235,7 +259,7 @@ func (a *aggregator) handle(b []byte, fbSession, fbProject string) {
 		a.rep.Prompts++
 		bucket(a.session, session).Prompts++
 		bucket(a.project, project).Prompts++
-		bucket(a.day, l.Timestamp.UTC().Format("2006-01-02")).Prompts++
+		bucket(a.day, dayKey(l.Timestamp)).Prompts++
 		p := Prompt{Time: l.Timestamp, SessionID: session, Project: project, Text: text}
 		if utf8.RuneCountInString(text) > maxPromptChars {
 			p.Text = string([]rune(text)[:maxPromptChars])
@@ -296,12 +320,41 @@ func sorted(m map[string]*Bucket, byKey bool) []Bucket {
 	return out
 }
 
+func sessionTitle(prompt string) string {
+	t := []rune(strings.Join(strings.Fields(prompt), " "))
+	if len(t) > maxTitleChars {
+		t = t[:maxTitleChars]
+	}
+	return string(t)
+}
+
+// labelSessions names each session after its earliest prompt, and gives it the project of its
+// earliest record. It needs every prompt, sorted newest first.
+func (a *aggregator) labelSessions() {
+	first := map[string]time.Time{}
+	place := func(session, project string, t time.Time) {
+		if cur, ok := first[session]; !ok || t.Before(cur) {
+			first[session] = t
+			bucket(a.session, session).Project = project
+		}
+	}
+	for _, p := range a.prompts {
+		bucket(a.session, p.SessionID).Title = sessionTitle(p.Text)
+		place(p.SessionID, p.Project, p.Time)
+	}
+	for _, r := range a.replies {
+		place(r.session, r.project, r.t)
+	}
+}
+
 func (a *aggregator) finish() *Report {
+	sort.Slice(a.prompts, func(i, j int) bool { return a.prompts[i].Time.After(a.prompts[j].Time) })
+	a.labelSessions()
 	for _, r := range a.replies {
 		a.rep.Totals.add(r.tok)
 		a.rep.Messages++
 		for _, b := range []*Bucket{
-			bucket(a.day, r.t.UTC().Format("2006-01-02")), bucket(a.model, r.model),
+			bucket(a.day, dayKey(r.t)), bucket(a.model, r.model),
 			bucket(a.project, r.project), bucket(a.session, r.session),
 		} {
 			b.Tokens.add(r.tok)
@@ -316,9 +369,11 @@ func (a *aggregator) finish() *Report {
 	if len(a.rep.BySession) > maxSessions {
 		a.rep.BySession = a.rep.BySession[:maxSessions]
 	}
-	sort.Slice(a.prompts, func(i, j int) bool { return a.prompts[i].Time.After(a.prompts[j].Time) })
 	if len(a.prompts) > maxPrompts {
 		a.prompts = a.prompts[:maxPrompts]
+	}
+	if a.prompts == nil {
+		a.prompts = []Prompt{}
 	}
 	a.rep.Recent = a.prompts
 	return &a.rep
