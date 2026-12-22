@@ -7,13 +7,27 @@ export interface BarItem {
   key: string;
   label: ReactNode;
   bytes: number;
-  files: number;
+  files?: number;
   hint?: string;
   extra?: ReactNode;
 }
 
 /** Ranked horizontal bars sized relative to the largest item, labelled with size and share of total. */
-export default function BarList({ items, total, empty }: { items: BarItem[]; total: number; empty: string }) {
+export default function BarList({
+  items,
+  total,
+  empty,
+  format = formatBytes,
+  unit = 'files',
+}: {
+  items: BarItem[];
+  total: number;
+  empty: string;
+  /** Formats `bytes`, for lists that rank something other than storage. */
+  format?: (n: number) => string;
+  /** What `files` counts. */
+  unit?: string;
+}) {
   if (items.length === 0) return <p className="text-muted-foreground py-4 text-sm">{empty}</p>;
   const max = Math.max(...items.map((i) => i.bytes), 1);
 
@@ -29,8 +43,8 @@ export default function BarList({ items, total, empty }: { items: BarItem[]; tot
                 {item.extra}
               </span>
               <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-                <span className="text-foreground font-semibold">{formatBytes(item.bytes)}</span> · {share}% ·{' '}
-                {formatCount(item.files)} files
+                <span className="text-foreground font-semibold">{format(item.bytes)}</span> · {share}%
+                {item.files !== undefined && ` · ${formatCount(item.files)} ${unit}`}
               </span>
             </div>
             <div className="bg-muted h-1.5 overflow-hidden rounded-full">
