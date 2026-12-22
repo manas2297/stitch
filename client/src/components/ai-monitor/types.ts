@@ -1,3 +1,5 @@
+import type { ViewLink } from '@/lib/monitorView';
+
 export interface Amount {
   files: number;
   bytes: number;
@@ -55,6 +57,8 @@ export interface Insight {
   title: string;
   detail: string;
   action?: ActionRef;
+  /** A button that leads to what the insight describes. */
+  link?: ViewLink & { label: string };
 }
 
 export interface ActionInfo extends ActionRef {

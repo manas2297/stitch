@@ -33,6 +33,10 @@ export interface UsagePrompt {
   level?: 'heavy' | 'veryHeavy';
   /** A slash or shell command; only session flows contain these. */
   command?: boolean;
+  /** Largest context, in tokens, of a main-conversation reply after this step. */
+  context?: number;
+  /** Times the conversation was compacted between this step and the next. */
+  compactions?: number;
 }
 
 /** A pull request Claude Code linked to a session. The backend only passes on http(s) URLs. */
@@ -83,11 +87,15 @@ export interface UsageReport {
   medianPromptTokens: number;
   heavyPromptCount: number;
   heavyPromptTokens: number;
-  /** Sessions with a heavy step, or the ones that used the most when there are none. */
+  /** Up to 20 sessions: most token-heavy usage first, then most tokens. */
   sessionFlows: SessionFlow[];
   /** Not limited to the sessions in sessionFlows. */
   heavySessionCount: number;
   heavySessionPRCount: number;
+  /** Tokens and count of main-conversation replies whose context was at or above the threshold. */
+  largeContextTokens: number;
+  largeContextReplies: number;
+  largeContextThreshold: number;
 }
 
 export interface UsageDay {
@@ -126,6 +134,25 @@ export const projectName = (path: string): string => path.split(/[\\/]/).filter(
 
 /** Thickness in px of a flow edge, relative to the largest one shown. */
 export const edgeWidth = (total: number, max: number): number => (total > 0 && max > 0 ? 2 + 12 * Math.min(total / max, 1) : 0);
+
+export const flowTitle = (flow: SessionFlow): string => flow.title || flow.sessionId.slice(0, 8);
+
+/** One sentence on how the context changed over a session's steps. */
+export function contextHeadline(steps: Pick<UsagePrompt, 'context'>[]): string {
+  const sizes = steps.map((s) => s.context ?? 0).filter((n) => n > 0);
+  if (sizes.length === 0) return 'No context size recorded';
+  const first = sizes[0];
+  const last = sizes[sizes.length - 1];
+  const peak = Math.max(...sizes);
+  const similar = (a: number, b: number) => Math.abs(a - b) <= 0.1 * Math.max(a, b);
+  if (sizes.length === 1) return `Reached ${formatTokens(first)} tokens`;
+  if (similar(peak, Math.min(...sizes))) return `Stayed around ${formatTokens(last)} tokens`;
+  if (!similar(peak, Math.max(first, last))) {
+    return `Grew from ${formatTokens(first)} to ${formatTokens(peak)} tokens, then fell to ${formatTokens(last)}`;
+  }
+  if (similar(first, last)) return `Started at ${formatTokens(first)} tokens and ended at ${formatTokens(last)}`;
+  return `${last > first ? 'Grew' : 'Shrank'} from ${formatTokens(first)} to ${formatTokens(last)} tokens`;
+}
 
 /** The pull requests that count as a session's result. */
 export const openedPRs = (flow: SessionFlow): SessionPR[] => flow.prs.filter((pr) => !pr.openedElsewhere);
@@ -180,7 +207,19 @@ function dayLabel(date: string): string {
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-/** Plain-language observations about a report. `days` is the filled series for the same range. */
+/** The session whose shown steps reached the largest context, if any passed the threshold. */
+function largestContext(report: UsageReport): { flow: SessionFlow; context: number } | null {
+  const all = report.sessionFlows.map((flow) => ({ flow, context: Math.max(0, ...flow.steps.map((s) => s.context ?? 0)) }));
+  const top = all.reduce((a, b) => (b.context > a.context ? b : a), { flow: null, context: 0 });
+  return top.flow && top.context >= report.largeContextThreshold ? top : null;
+}
+
+const URGENCY: Record<Insight['level'], number> = { critical: 0, warn: 1, info: 2, good: 2 };
+
+/**
+ * Plain-language observations about a report, warnings first. `days` is the filled series for the
+ * same range.
+ */
 export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] {
   if (report.total === 0) return [];
   const out: Insight[] = [];
@@ -231,12 +270,28 @@ export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] 
     }
   }
 
+  const largeShare = report.largeContextTokens / report.total;
+  if (largeShare >= 0.1) {
+    const top = largestContext(report);
+    out.push({
+      level: largeShare >= 0.3 ? 'warn' : 'info',
+      title: `${pct(largeShare)} of tokens were used with over ${formatTokens(report.largeContextThreshold)} of context`,
+      detail: `Every reply resends the conversation so far. A fresh session per task, or /compact, keeps the context smaller.${
+        top ? ` “${flowTitle(top.flow)}” reached ${formatTokens(top.context)}.` : ''
+      }`,
+      link: top ? { label: 'Open session', view: 'sessions', sessionId: top.flow.sessionId } : { label: 'View sessions', view: 'sessions' },
+    });
+  }
+
   const session = report.bySession[0];
   if (report.bySession.length >= 2 && session.total / report.total >= 0.3) {
     out.push({
       level: 'warn',
       title: `One session used ${pct(session.total / report.total)} of your tokens`,
       detail: `“${session.title || session.key.slice(0, 8)}”. Long sessions resend their history each turn, so a fresh session per task may use less.`,
+      ...(report.sessionFlows.some((f) => f.sessionId === session.key) && {
+        link: { label: 'Open session', view: 'sessions', sessionId: session.key },
+      }),
     });
   }
 
@@ -245,7 +300,8 @@ export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] 
     out.push({
       level: 'info',
       title: `${n} ${n === 1 ? 'prompt' : 'prompts'} used ${formatShare(report.heavyPromptTokens, report.total)} of your tokens`,
-      detail: `${n === 1 ? 'It' : 'Each'} used at least 3× your typical prompt (${formatTokens(report.medianPromptTokens)}). Sort the prompt list by most tokens to see ${n === 1 ? 'it' : 'them'}.`,
+      detail: `${n === 1 ? 'It' : 'Each'} used at least 3× your typical prompt (${formatTokens(report.medianPromptTokens)}).`,
+      link: { label: n === 1 ? 'Show prompt' : 'Show heaviest prompts', view: 'prompts', sort: 'tokens' },
     });
   }
 
@@ -256,6 +312,7 @@ export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] 
       title: `${report.heavySessionPRCount} of ${n} token-heavy ${n === 1 ? 'session has' : 'sessions have'} a linked PR`,
       detail:
         'These sessions have a step that used at least 3× your typical prompt. The PR may be older than that step or this range, and counts only for the first session linked to it.',
+      link: { label: 'View sessions', view: 'sessions' },
     });
   }
 
@@ -294,5 +351,5 @@ export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] 
     });
   }
 
-  return out;
+  return out.sort((a, b) => URGENCY[a.level] - URGENCY[b.level]);
 }

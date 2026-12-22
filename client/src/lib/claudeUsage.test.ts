@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  cacheHitRate, edgeWidth, fillDays, flowNotes, formatShare, formatTimes, formatTokens, openedPRs, prPlace, projectName, promptsByTokens, usageInsights,
+  cacheHitRate, contextHeadline, edgeWidth, fillDays, flowNotes, formatShare, formatTimes, formatTokens, openedPRs, prPlace, projectName, promptsByTokens, usageInsights,
 } from './claudeUsage.ts';
 import type { SessionFlow, SessionPR, UsageBucket, UsageDay, UsagePrompt, UsageReport } from './claudeUsage.ts';
 
@@ -15,7 +15,8 @@ const report = (o = {}): UsageReport => ({
   exists: true, since: '', totals: tokens(), total: 100, messages: 0, promptCount: 0,
   byDay: [], byModel: [], byProject: [], bySession: [], recentPrompts: [], skippedLines: 0,
   topPrompts: [], medianPromptTokens: 0, heavyPromptCount: 0, heavyPromptTokens: 0,
-  sessionFlows: [], heavySessionCount: 0, heavySessionPRCount: 0, ...o,
+  sessionFlows: [], heavySessionCount: 0, heavySessionPRCount: 0,
+  largeContextTokens: 0, largeContextReplies: 0, largeContextThreshold: 200_000, ...o,
 });
 const flow = (o = {}): SessionFlow => ({
   sessionId: 's', project: '/r', title: 't', steps: [], total: 0, heavySteps: 0, heavyTokens: 0,
@@ -168,18 +169,58 @@ test('insights: per prompt and skipped lines', () => {
   assert.match(got[0].detail, /2\.5 replies/);
 });
 
-test('insights: fixed order', () => {
+const contexts = (...sizes: number[]) => sizes.map((context) => ({ context })) as UsagePrompt[];
+
+test('contextHeadline', () => {
+  const cases: [number[], string][] = [
+    [[], 'No context size recorded'],
+    [[0, 0], 'No context size recorded'],
+    [[0, 54_000, 0], 'Reached 54K tokens'],
+    [[0, 54_000, 300_000, 578_000, 0], 'Grew from 54K to 578K tokens'],
+    [[300_000, 60_000], 'Shrank from 300K to 60K tokens'],
+    [[100_000, 104_000, 95_000], 'Stayed around 95K tokens'],
+    [[54_000, 881_000, 59_000], 'Grew from 54K to 881K tokens, then fell to 59K'],
+    [[500_000, 60_000, 510_000], 'Started at 500K tokens and ended at 510K'],
+  ];
+  for (const [sizes, want] of cases) assert.equal(contextHeadline(contexts(...sizes)), want);
+  assert.equal(contextHeadline([{}]), 'No context size recorded');
+});
+
+test('insights: large context', () => {
+  const large = (tokens: number, o = {}) => usageInsights(report({ total: 1000, largeContextTokens: tokens, ...o }), []);
+  assert.deepEqual([99, 100, 299, 300].map((n) => large(n)[0]?.level), [undefined, 'info', 'info', 'warn']);
+  assert.equal(large(450)[0].title, '45% of tokens were used with over 200K of context');
+
+  const small = flow({ sessionId: 'small', steps: contexts(150_000) });
+  const known = large(450, { sessionFlows: [small, flow({ sessionId: 'big', title: 'Big one', steps: contexts(5, 420_000) })] })[0];
+  assert.deepEqual(known.link, { label: 'Open session', view: 'sessions', sessionId: 'big' });
+  assert.match(known.detail, /“Big one” reached 420K\./);
+  assert.deepEqual(large(450, { sessionFlows: [small] })[0].link, { label: 'View sessions', view: 'sessions' });
+});
+
+test('insights: links', () => {
+  const bySession = [bucket('top', 90), bucket('rest', 10)];
+  assert.equal(usageInsights(report({ bySession }), [])[0].link, undefined);
+  assert.deepEqual(usageInsights(report({ bySession, sessionFlows: [flow({ sessionId: 'top' })] }), [])[0].link, {
+    label: 'Open session', view: 'sessions', sessionId: 'top',
+  });
+  const [prompts, prs] = usageInsights(report({ heavyPromptCount: 2, heavySessionCount: 2 }), []);
+  assert.deepEqual(prompts.link, { label: 'Show heaviest prompts', view: 'prompts', sort: 'tokens' });
+  assert.deepEqual(prs.link, { label: 'View sessions', view: 'sessions' });
+});
+
+test('insights: warnings first, then a fixed order', () => {
   const two = [bucket('a', 90), bucket('b', 10)];
   const days = series([...Array(23).fill(0), 1, 1, 1, 1, 1, 1, 50]);
   days[20].total = 1;
   const got = titles(
     report({
       totals: tokens({ input: 1, cacheRead: 9 }), promptCount: 1, messages: 1, skippedLines: 2,
-      heavyPromptCount: 1, heavyPromptTokens: 5, heavySessionCount: 2, heavySessionPRCount: 1, byModel: two, byProject: two, bySession: two,
+      heavyPromptCount: 1, heavyPromptTokens: 5, heavySessionCount: 2, heavySessionPRCount: 1, largeContextTokens: 50, byModel: two, byProject: two, bySession: two,
     }),
     days,
   );
-  const order = [/^Cache/, /^Usage is/, /^Busiest/, /^One session/, /^1 prompt used/, /^1 of 2/, /^Most usage/, /handles/, /per prompt/, /transcript/];
+  const order = [/of context$/, /^One session/, /^Cache/, /^Usage is/, /^Busiest/, /^1 prompt used/, /^1 of 2/, /^Most usage/, /handles/, /per prompt/, /transcript/];
   assert.equal(got.length, order.length);
   order.forEach((re, i) => assert.match(got[i], re));
 });
