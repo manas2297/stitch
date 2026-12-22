@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -253,7 +254,8 @@ func TestSessionTitleSurvivesPromptCap(t *testing.T) {
 func TestEmptyReportHasPromptArray(t *testing.T) {
 	rep, _ := Analyze(t.TempDir(), time.Time{})
 	b, err := json.Marshal(rep)
-	if err != nil || !strings.Contains(string(b), `"recentPrompts":[]`) || !strings.Contains(string(b), `"topPrompts":[]`) {
+	if err != nil || !strings.Contains(string(b), `"recentPrompts":[]`) || !strings.Contains(string(b), `"topPrompts":[]`) ||
+		!strings.Contains(string(b), `"sessionFlows":[]`) {
 		t.Fatalf("%v %s", err, b)
 	}
 }
@@ -397,5 +399,241 @@ func TestSubagentBelongsToItsParentsProject(t *testing.T) {
 		if len(rep.ByProject) != 1 || rep.ByProject[0].Key != c.want {
 			t.Errorf("%s: %+v", c.name, rep.ByProject)
 		}
+	}
+}
+
+func uuidLine(uuid, session, at, text string) string {
+	return strings.Replace(userLine(session, at, text), `{`, fmt.Sprintf(`{"uuid":%q,`, uuid), 1)
+}
+
+func prLine(session, at, url string) string {
+	return fmt.Sprintf(`{"type":"pr-link","timestamp":%q,"sessionId":%q,"prNumber":7,"prUrl":%q,"prRepository":"o/r"}`+"\n", at, session, url)
+}
+
+// clock turns a number of seconds into a time of day after 10:00.
+func clock(s int) string { return fmt.Sprintf("10:%02d:%02d", s/60, s%60) }
+
+func flowOf(t *testing.T, rep *Report, session string) Flow {
+	t.Helper()
+	for _, f := range rep.Flows {
+		if f.SessionID == session {
+			return f
+		}
+	}
+	t.Fatalf("no flow for %s in %+v", session, rep.Flows)
+	return Flow{}
+}
+
+func texts(steps []Prompt) []string {
+	var out []string
+	for _, p := range steps {
+		out = append(out, p.Text)
+	}
+	return out
+}
+
+func TestFlowGivesCommandsTheirTokens(t *testing.T) {
+	const slash = "<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args>go</command-args>"
+	root := t.TempDir()
+	write(t, root, "projects/p/s.jsonl",
+		replyLine("s", "09:00:00", "r0", 3)+
+			userLine("s", "10:00:00", "one")+replyLine("s", "10:00:01", "r1", 10)+
+			userLine("s", "10:01:00", slash)+replyLine("s", "10:01:01", "r2", 500)+
+			userLine("s", "10:02:00", "<command-name>/model</command-name>")+
+			userLine("s", "10:02:01", "<local-command-stdout>ok</local-command-stdout>")+
+			// A prompt and a command at the same instant: the prompt gets the reply.
+			userLine("s", "10:03:00", "two")+userLine("s", "10:03:00", "<bash-input>ls</bash-input>")+replyLine("s", "10:03:01", "r3", 7))
+	rep, _ := Analyze(root, time.Time{})
+	f := flowOf(t, rep, "s")
+	if got, want := texts(f.Steps), []string{"one", "/x go", "!ls", "two"}; !slices.Equal(got, want) {
+		t.Fatalf("steps %q", got)
+	}
+	for i, want := range []struct {
+		total   int64
+		command bool
+	}{{10, false}, {500, true}, {0, true}, {7, false}} {
+		if s := f.Steps[i]; s.Total != want.total || s.Command != want.command {
+			t.Errorf("step %d: %+v", i+1, s)
+		}
+	}
+	if f.UnattributedTokens != 3 || f.Total != 517 || f.Total+f.UnattributedTokens != rep.Total {
+		t.Fatalf("total %d, unattributed %d, report %d", f.Total, f.UnattributedTokens, rep.Total)
+	}
+	if rep.Prompts != 2 || len(rep.Recent) != 2 || len(rep.TopPrompts) != 2 || rep.MedianPrompt != 8.5 {
+		t.Fatalf("commands leaked into the prompt figures: %+v", rep)
+	}
+}
+
+func TestCommandLine(t *testing.T) {
+	for _, c := range []struct{ name, content, want string }{
+		{"with args", `"<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args> a b </command-args>"`, "/x a b"},
+		{"without args", `"<command-name>/x</command-name>\n<command-args></command-args>"`, "/x"},
+		{"no slash", `"<command-name>x</command-name>"`, "/x"},
+		{"message only", `"<command-message>x</command-message>"`, "/x"},
+		{"shell", `"<bash-input>ls -la</bash-input><bash-stdout>a</bash-stdout>"`, "!ls -la"},
+		{"blocks", `[{"type":"text","text":"<command-name>/x</command-name>"},{"type":"text","text":"<command-args>a</command-args>"}]`, "/x a"},
+		{"command inside a reminder", `"<system-reminder><command-name>/no</command-name></system-reminder><command-name>/yes</command-name>"`, "/yes"},
+		{"command inside args", `"<command-name>/x</command-name><command-args>see <bash-input>ls</bash-input></command-args>"`, "/x see <bash-input>ls</bash-input>"},
+	} {
+		if _, kind := promptText(json.RawMessage(c.content)); kind != commandText {
+			t.Errorf("%s: kind %v", c.name, kind)
+		}
+		if got := commandLine(json.RawMessage(c.content)); got != c.want {
+			t.Errorf("%s: got %q", c.name, got)
+		}
+	}
+}
+
+func TestLongCommandIsShortened(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "projects/p/s.jsonl", userLine("s", "10:00:00",
+		"<command-name>/x</command-name><command-args>"+strings.Repeat("é", 600)+"</command-args>"))
+	rep, _ := Analyze(root, time.Time{})
+	if s := flowOf(t, rep, "s").Steps[0]; !s.Truncated || len([]rune(s.Text)) != maxPromptChars {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestCommandsAreRatedOnThePromptMedian(t *testing.T) {
+	root := t.TempDir()
+	var b strings.Builder
+	for i := range 5 {
+		b.WriteString(userLine("s", clock(i), fmt.Sprint("p", i)) + replyLine("s", clock(i), fmt.Sprint("r", i), 100))
+	}
+	b.WriteString(userLine("s", clock(60), "<command-name>/x</command-name>") + replyLine("s", clock(61), "big", 5000))
+	write(t, root, "projects/p/s.jsonl", b.String())
+	rep, _ := Analyze(root, time.Time{})
+	if rep.MedianPrompt != 100 || rep.HeavyPrompts != 0 || rep.HeavyTokens != 0 {
+		t.Fatalf("median %v, heavy %d, %d", rep.MedianPrompt, rep.HeavyPrompts, rep.HeavyTokens)
+	}
+	f := flowOf(t, rep, "s")
+	if f.Steps[5].Level != "veryHeavy" || f.HeavySteps != 1 || f.HeavyTokens != 5000 || rep.HeavySessions != 1 {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestForkSharesStepsWithTheOriginal(t *testing.T) {
+	root := t.TempDir()
+	const command = "<command-name>/x</command-name>"
+	shared := func(s string) string {
+		return uuidLine("u1", s, "10:00:00", "one") + replyLine(s, "10:00:01", "r1", 1) + uuidLine("u2", s, "10:01:00", command)
+	}
+	write(t, root, "projects/p/a.jsonl", shared("a")+replyLine("a", "10:01:01", "r2", 20))
+	write(t, root, "projects/p/b.jsonl", shared("b")+replyLine("b", "10:01:02", "r3", 300)+
+		uuidLine("u3", "b", "10:02:00", "own")+replyLine("b", "10:02:01", "r4", 4000))
+	rep, _ := Analyze(root, time.Time{})
+	a, b := flowOf(t, rep, "a"), flowOf(t, rep, "b")
+	if !slices.Equal(texts(a.Steps), []string{"one", "/x"}) || a.Steps[1].Total != 320 || a.SharedSteps != 0 {
+		t.Fatalf("original %+v", a)
+	}
+	if !slices.Equal(texts(b.Steps), []string{"own"}) || b.Total != 4000 || b.SharedSteps != 2 || b.UnattributedTokens != 0 {
+		t.Fatalf("fork %+v", b)
+	}
+	if a.Total+b.Total != rep.Total {
+		t.Fatalf("flows add up to %d of %d", a.Total+b.Total, rep.Total)
+	}
+}
+
+func TestFlowPullRequests(t *testing.T) {
+	const day = "2026-12-20T"
+	const one, two = "https://github.com/o/r/pull/7", "https://github.com/o/other/pull/7"
+	root := t.TempDir()
+	write(t, root, "projects/p/a.jsonl",
+		prLine("a", "2026-11-01T10:00:00Z", one)+
+			userLine("a", "10:00:00", "one")+
+			userLine("a", "10:01:00", "two")+
+			prLine("a", day+"10:01:05Z", two)+
+			prLine("a", day+"10:02:05Z", one)+
+			prLine("a", day+"10:02:06Z", "javascript:alert(1)")+
+			prLine("a", day+"10:02:07Z", "https:///pull/1")+
+			prLine("a", day+"10:02:08Z", "")+
+			userLine("a", "10:02:00", "three"))
+	// A copied transcript repeats the original's links under the original's id.
+	write(t, root, "projects/p/b.jsonl", prLine("a", day+"10:00:30Z", two)+userLine("b", "10:05:00", "other"))
+	rep, _ := Analyze(root, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	prs := flowOf(t, rep, "a").PRs
+	if len(prs) != 2 || rep.Skipped != 0 {
+		t.Fatalf("%d skipped, %+v", rep.Skipped, prs)
+	}
+	if p := prs[0]; p.URL != one || p.Step != 0 || p.Time.Month() != time.November || p.Number != 7 || p.Repository != "o/r" {
+		t.Errorf("linked before the window: %+v", p)
+	}
+	if p := prs[1]; p.URL != two || p.Step != 1 || p.Time.Second() != 30 {
+		t.Errorf("earliest link: %+v", p)
+	}
+	if b := flowOf(t, rep, "b"); b.PRs == nil || len(b.PRs) != 0 {
+		t.Errorf("copied links moved: %+v", b.PRs)
+	}
+}
+
+func TestFlowStepCap(t *testing.T) {
+	root := t.TempDir()
+	var b strings.Builder
+	for i := range maxFlowSteps + 5 {
+		b.WriteString(userLine("s", clock(i*2), fmt.Sprint("p", i+1)) + replyLine("s", clock(i*2), fmt.Sprint("r", i), 10))
+	}
+	b.WriteString(prLine("s", "2026-12-20T"+clock(5)+"Z", "https://x.test/1"))
+	b.WriteString(prLine("s", "2026-12-20T11:00:00Z", "https://x.test/2"))
+	write(t, root, "projects/p/s.jsonl", b.String())
+	rep, _ := Analyze(root, time.Time{})
+	f := flowOf(t, rep, "s")
+	if len(f.Steps) != maxFlowSteps || f.Steps[0].Text != "p6" || f.OmittedSteps != 5 || f.OmittedTokens != 50 || f.Total != 1050 {
+		t.Fatalf("%d steps from %q, omitted %d (%d), total %d", len(f.Steps), f.Steps[0].Text, f.OmittedSteps, f.OmittedTokens, f.Total)
+	}
+	if f.PRs[0].Step != 3 || f.PRs[1].Step != maxFlowSteps+5 {
+		t.Fatalf("%+v", f.PRs)
+	}
+}
+
+func TestFlowSessions(t *testing.T) {
+	// 60 light prompts in one session keep the median at 10.
+	light := func() string {
+		var b strings.Builder
+		for i := range 60 {
+			b.WriteString(userLine("light", clock(i), "p") + replyLine("light", clock(i), fmt.Sprint("l", i), 10))
+		}
+		return b.String()
+	}
+	root := t.TempDir()
+	write(t, root, "projects/p/light.jsonl", light())
+	for i := range maxFlows + 1 {
+		s := fmt.Sprintf("s%02d", i)
+		body := userLine(s, "10:00:00", "big") + replyLine(s, "10:00:01", s, 50+i)
+		if i < 2 {
+			body += prLine(s, "2026-12-20T10:00:02Z", "https://x.test/1")
+		}
+		write(t, root, "projects/p/"+s+".jsonl", body)
+	}
+	rep, _ := Analyze(root, time.Time{})
+	if len(rep.Flows) != maxFlows || rep.Flows[0].SessionID != "s20" || rep.Flows[maxFlows-1].SessionID != "s01" {
+		t.Fatalf("%d flows, first %s", len(rep.Flows), rep.Flows[0].SessionID)
+	}
+	// s00 is cut from the list but still counted.
+	if rep.HeavySessions != maxFlows+1 || rep.HeavySessionPRs != 2 {
+		t.Fatalf("%d heavy sessions, %d with a PR", rep.HeavySessions, rep.HeavySessionPRs)
+	}
+
+	root = t.TempDir()
+	write(t, root, "projects/p/light.jsonl", light())
+	write(t, root, "projects/p/a.jsonl", userLine("a", "10:00:00", "small")+replyLine("a", "10:00:01", "ra", 5))
+	rep, _ = Analyze(root, time.Time{})
+	if len(rep.Flows) != 2 || rep.Flows[0].SessionID != "light" || rep.HeavySessions != 0 {
+		t.Fatalf("without heavy steps: %+v", rep.Flows)
+	}
+}
+
+func TestCommandOnlySession(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "projects/p/s.jsonl", userLine("s", "10:00:00", "<command-name>/x</command-name>")+replyLine("s", "10:00:01", "r", 5))
+	write(t, root, "projects/p/quiet.jsonl", userLine("quiet", "10:00:00", "<command-name>/y</command-name>"))
+	rep, _ := Analyze(root, time.Time{})
+	if f := flowOf(t, rep, "s"); f.Title != "/x" || f.Project != "p" {
+		t.Fatalf("%+v", f)
+	}
+	if f := flowOf(t, rep, "quiet"); f.Title != "/y" || f.Project != "p" {
+		t.Fatalf("%+v", f)
+	}
+	if len(rep.BySession) != 1 || rep.BySession[0].Title != "" {
+		t.Fatalf("session list changed: %+v", rep.BySession)
 	}
 }

@@ -5,9 +5,11 @@ package usage
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,6 +27,8 @@ const (
 	maxSessions    = 200
 	maxTitleChars  = 120
 	maxTopPrompts  = 20
+	maxFlows       = 20
+	maxFlowSteps   = 100
 
 	// A prompt is heavy relative to the median prompt; below minRatedPrompts a median says little.
 	heavyRatio      = 3
@@ -61,6 +65,8 @@ type Prompt struct {
 	Total   int64  `json:"total"`
 	Replies int    `json:"replies"`
 	Level   string `json:"level,omitempty"` // "heavy", "veryHeavy" or empty
+	// A slash or shell command that started a turn. Only session flows contain these.
+	Command bool `json:"command,omitempty"`
 
 	// Every session holding a copy of this prompt: replies in any of them can belong to it.
 	sessions []string
@@ -75,6 +81,36 @@ type Bucket struct {
 	// Set on session buckets only.
 	Project string `json:"project,omitempty"`
 	Title   string `json:"title,omitempty"`
+}
+
+// PR is a pull request Claude Code linked to a session.
+type PR struct {
+	Number     int       `json:"number"`
+	URL        string    `json:"url"`
+	Repository string    `json:"repository"`
+	Time       time.Time `json:"time"` // first linked, even if before the window
+	// 1-based step of the session during which it was first linked, counting omitted steps; 0 is
+	// before the first step.
+	Step int `json:"step"`
+}
+
+// Flow is one session as an ordered chain of prompts and commands.
+type Flow struct {
+	SessionID string   `json:"sessionId"`
+	Project   string   `json:"project"`
+	Title     string   `json:"title"`
+	Steps     []Prompt `json:"steps"` // oldest first, the latest maxFlowSteps
+	// The totals below cover every step, including omitted ones.
+	Total         int64 `json:"total"`
+	HeavySteps    int   `json:"heavySteps"`
+	HeavyTokens   int64 `json:"heavyTokens"`
+	OmittedSteps  int   `json:"omittedSteps"`
+	OmittedTokens int64 `json:"omittedTokens"`
+	// Used in this session before its first step in the window.
+	UnattributedTokens int64 `json:"unattributedTokens"`
+	// Steps copied from another session, which shows them.
+	SharedSteps int  `json:"sharedSteps"`
+	PRs         []PR `json:"prs"` // by first link time
 }
 
 type Report struct {
@@ -97,6 +133,11 @@ type Report struct {
 	// Prompts rated heavy or above, over the whole window rather than the capped lists.
 	HeavyPrompts int   `json:"heavyPromptCount"`
 	HeavyTokens  int64 `json:"heavyPromptTokens"`
+
+	Flows []Flow `json:"sessionFlows"`
+	// Sessions with a heavy step, before the maxFlows cap, and how many of those have a PR.
+	HeavySessions   int `json:"heavySessionCount"`
+	HeavySessionPRs int `json:"heavySessionPRCount"`
 }
 
 type line struct {
@@ -111,6 +152,10 @@ type line struct {
 	IsSidechain      bool   `json:"isSidechain"`
 	IsCompactSummary bool   `json:"isCompactSummary"`
 	RequestID        string `json:"requestId"`
+	// Set on pr-link records.
+	PRNumber     int    `json:"prNumber"`
+	PRURL        string `json:"prUrl"`
+	PRRepository string `json:"prRepository"`
 	// Origin says who produced a user record; older transcripts leave it out.
 	Origin struct {
 		Kind string `json:"kind"`
@@ -134,15 +179,46 @@ type aggregator struct {
 	model   map[string]*Bucket
 	project map[string]*Bucket
 	session map[string]*Bucket
-	prompts []Prompt
-	// Position in prompts by record uuid. A copied or resumed transcript repeats records.
-	promptAt map[string]int
+	prompts promptSet
+	// Commands that started a turn.
+	commands promptSet
 	replies  []reply
 	// Position in replies by message and request id. A streamed assistant reply is logged several
 	// times with the same ids and growing usage, and counts once.
 	replyAt map[string]int
-	// Times of commands that started a turn, by session.
-	commands map[string][]time.Time
+	// Pull requests by session and URL.
+	links map[string]map[string]PR
+
+	// Prompts and commands newest first; on equal times prompts come first.
+	steps []*Prompt
+	// The same order per session, including steps copied from another session.
+	stepsIn map[string][]*Prompt
+	// Tokens used in a session before its first step in the window.
+	unattributed map[string]int64
+}
+
+// promptSet holds each prompt once. A copied or resumed transcript repeats records.
+type promptSet struct {
+	items []Prompt
+	at    map[string]int // position in items by record uuid
+}
+
+// add keeps the earliest copy of a prompt and remembers every session that holds one.
+func (s *promptSet) add(p promptRecord) {
+	i, seen := s.at[p.uuid]
+	if !seen || p.uuid == "" {
+		s.at[p.uuid] = len(s.items)
+		s.items = append(s.items, p.Prompt)
+		return
+	}
+	sessions := s.items[i].sessions
+	if !slices.Contains(sessions, p.SessionID) {
+		sessions = append(sessions, p.SessionID)
+	}
+	if p.Time.Before(s.items[i].Time) {
+		s.items[i] = p.Prompt
+	}
+	s.items[i].sessions = sessions
 }
 
 type reply struct {
@@ -184,7 +260,9 @@ func Analyze(root string, since time.Time) (*Report, error) {
 	a := &aggregator{
 		day: map[string]*Bucket{}, model: map[string]*Bucket{},
 		project: map[string]*Bucket{}, session: map[string]*Bucket{},
-		promptAt: map[string]int{}, replyAt: map[string]int{}, commands: map[string][]time.Time{},
+		prompts: promptSet{at: map[string]int{}}, commands: promptSet{at: map[string]int{}},
+		replyAt: map[string]int{}, links: map[string]map[string]PR{},
+		stepsIn: map[string][]*Prompt{}, unattributed: map[string]int64{},
 	}
 	a.rep.Since = since
 	files, err := filepath.Glob(filepath.Join(root, "projects", "*", "*.jsonl"))
@@ -265,20 +343,36 @@ type fileRecords struct {
 
 	prompts  []promptRecord
 	replies  []reply
-	commands []command
+	commands []promptRecord
+	links    []prLink
 	// The last command has neither produced output nor been answered yet.
 	commandOpen bool
 	skipped     int
 }
 
-type command struct {
+type prLink struct {
 	session string
-	t       time.Time
+	PR
 }
 
 type promptRecord struct {
 	uuid string
 	Prompt
+}
+
+func newRecord(l *line, session, text string, command bool) promptRecord {
+	p := Prompt{Time: l.Timestamp, SessionID: session, Text: text, Command: command, sessions: []string{session}}
+	if utf8.RuneCountInString(text) > maxPromptChars {
+		p.Text = string([]rune(text)[:maxPromptChars])
+		p.Truncated = true
+	}
+	return promptRecord{l.UUID, p}
+}
+
+// isWebURL gates the links the client renders.
+func isWebURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 }
 
 func parseFile(path string, since time.Time) *fileRecords {
@@ -315,12 +409,22 @@ func (t *fileRecords) handle(b []byte, since time.Time) {
 	if t.cwd == "" {
 		t.cwd = l.Cwd
 	}
-	if l.Timestamp.IsZero() || (!since.IsZero() && l.Timestamp.Before(since)) {
+	if l.Timestamp.IsZero() {
 		return
 	}
 	session := l.SessionID
 	if session == "" {
 		session = t.session
+	}
+	// Links are logged again and again, so the first one can be older than the window.
+	if l.Type == "pr-link" {
+		if isWebURL(l.PRURL) {
+			t.links = append(t.links, prLink{session, PR{Number: l.PRNumber, URL: l.PRURL, Repository: l.PRRepository, Time: l.Timestamp}})
+		}
+		return
+	}
+	if !since.IsZero() && l.Timestamp.Before(since) {
+		return
 	}
 	switch l.Type {
 	case "system":
@@ -346,7 +450,7 @@ func (t *fileRecords) handle(b []byte, since time.Time) {
 		text, kind := promptText(l.Message.Content)
 		switch kind {
 		case commandText:
-			t.commands = append(t.commands, command{session, l.Timestamp})
+			t.commands = append(t.commands, newRecord(&l, session, commandLine(l.Message.Content), true))
 			t.commandOpen = true
 			return
 		case localOutput:
@@ -355,12 +459,7 @@ func (t *fileRecords) handle(b []byte, since time.Time) {
 		case notTyped:
 			return
 		}
-		p := Prompt{Time: l.Timestamp, SessionID: session, Text: text, sessions: []string{session}}
-		if utf8.RuneCountInString(text) > maxPromptChars {
-			p.Text = string([]rune(text)[:maxPromptChars])
-			p.Truncated = true
-		}
-		t.prompts = append(t.prompts, promptRecord{l.UUID, p})
+		t.prompts = append(t.prompts, newRecord(&l, session, text, false))
 	}
 }
 
@@ -377,8 +476,15 @@ func (t *fileRecords) dropOpenCommand() {
 // decides its session, so a copied or resumed transcript cannot move the spend.
 func (a *aggregator) merge(t *fileRecords, project string) {
 	a.rep.Skipped += t.skipped
-	for _, c := range t.commands {
-		a.commands[c.session] = append(a.commands[c.session], c.t)
+	for _, l := range t.links {
+		prs := a.links[l.session]
+		if prs == nil {
+			prs = map[string]PR{}
+			a.links[l.session] = prs
+		}
+		if cur, seen := prs[l.URL]; !seen || l.Time.Before(cur.Time) {
+			prs[l.URL] = l.PR
+		}
 	}
 	for _, r := range t.replies {
 		r.project = project
@@ -398,19 +504,11 @@ func (a *aggregator) merge(t *fileRecords, project string) {
 	}
 	for _, p := range t.prompts {
 		p.Project = project
-		if i, seen := a.promptAt[p.uuid]; seen && p.uuid != "" {
-			sessions := a.prompts[i].sessions
-			if !slices.Contains(sessions, p.SessionID) {
-				sessions = append(sessions, p.SessionID)
-			}
-			if p.Time.Before(a.prompts[i].Time) {
-				a.prompts[i] = p.Prompt
-			}
-			a.prompts[i].sessions = sessions
-			continue
-		}
-		a.promptAt[p.uuid] = len(a.prompts)
-		a.prompts = append(a.prompts, p.Prompt)
+		a.prompts.add(p)
+	}
+	for _, c := range t.commands {
+		c.Project = project
+		a.commands.add(c)
 	}
 }
 
@@ -447,7 +545,7 @@ func typedText(s string) (string, textKind) {
 	kind := notTyped
 	for {
 		s = strings.TrimSpace(s)
-		rest, tag, ok := cutInjected(s)
+		tag, _, rest, ok := cutInjected(s)
 		if !ok {
 			break
 		}
@@ -462,41 +560,51 @@ func typedText(s string) (string, textKind) {
 	return s, typedPrompt
 }
 
-func cutInjected(s string) (rest, tag string, ok bool) {
+// cutInjected splits an injected element off the start of s.
+func cutInjected(s string) (tag, body, rest string, ok bool) {
 	if !strings.HasPrefix(s, "<") {
-		return "", "", false
+		return "", "", "", false
 	}
 	for _, tag = range injectedTags {
 		after, found := strings.CutPrefix(s[1:], tag)
 		if !found || after == "" || !strings.ContainsRune("> \t\n", rune(after[0])) {
 			continue
 		}
-		_, rest, ok = strings.Cut(after, "</"+tag+">")
-		return rest, tag, ok
+		body, rest, ok = strings.Cut(after, "</"+tag+">")
+		_, body, _ = strings.Cut(body, ">")
+		return tag, body, rest, ok
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
-// promptText returns the text a human typed, or what the record holds instead.
-func promptText(raw json.RawMessage) (string, textKind) {
+// contentTexts returns the text blocks of a message, whose content is a string or a list of blocks.
+func contentTexts(raw json.RawMessage) []string {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return typedText(s)
+		return []string{s}
 	}
 	var blocks []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
 	if json.Unmarshal(raw, &blocks) != nil {
-		return "", notTyped
+		return nil
 	}
+	var texts []string
+	for _, b := range blocks {
+		if b.Type == "text" {
+			texts = append(texts, b.Text)
+		}
+	}
+	return texts
+}
+
+// promptText returns the text a human typed, or what the record holds instead.
+func promptText(raw json.RawMessage) (string, textKind) {
 	var parts []string
 	kind := notTyped
-	for _, b := range blocks {
-		if b.Type != "text" {
-			continue
-		}
-		t, k := typedText(b.Text)
+	for _, s := range contentTexts(raw) {
+		t, k := typedText(s)
 		if k == typedPrompt {
 			parts = append(parts, t)
 		} else if kind == notTyped {
@@ -507,6 +615,34 @@ func promptText(raw json.RawMessage) (string, textKind) {
 		return strings.Join(parts, "\n"), typedPrompt
 	}
 	return "", kind
+}
+
+// commandLine returns a command as the user typed it: "/name args" or "!cmd".
+func commandLine(raw json.RawMessage) string {
+	found := map[string]string{}
+	for _, s := range contentTexts(raw) {
+		for {
+			tag, body, rest, ok := cutInjected(strings.TrimSpace(s))
+			if !ok {
+				break
+			}
+			if found[tag] == "" {
+				found[tag] = strings.TrimSpace(body)
+			}
+			s = rest
+		}
+	}
+	name := found["command-name"]
+	if name == "" {
+		name = found["command-message"]
+	}
+	if name == "" {
+		return "!" + found["bash-input"]
+	}
+	if !strings.HasPrefix(name, "/") {
+		name = "/" + name
+	}
+	return strings.TrimSpace(name + " " + found["command-args"])
 }
 
 func sorted(m map[string]*Bucket, byKey bool) []Bucket {
@@ -542,7 +678,7 @@ func (a *aggregator) labelSessions() {
 			bucket(a.session, session).Project = project
 		}
 	}
-	for _, p := range a.prompts {
+	for _, p := range a.prompts.items {
 		bucket(a.session, p.SessionID).Title = sessionTitle(p.Text)
 		place(p.SessionID, p.Project, p.Time)
 	}
@@ -551,36 +687,32 @@ func (a *aggregator) labelSessions() {
 	}
 }
 
-// attribute credits each reply to the latest prompt in its session at or before it. Replies with no
-// earlier prompt in the window, or that follow a later command, stay out. Prompts must be sorted
-// newest first.
+// attribute credits each reply to the latest prompt or command in its session at or before it.
+// Prompts must be sorted newest first.
 func (a *aggregator) attribute() {
-	bySession := map[string][]*Prompt{}
-	for i := range a.prompts {
-		p := &a.prompts[i]
-		for _, s := range p.sessions {
-			bySession[s] = append(bySession[s], p)
+	for _, set := range []*promptSet{&a.prompts, &a.commands} {
+		for i := range set.items {
+			a.steps = append(a.steps, &set.items[i])
 		}
 	}
-	for _, c := range a.commands {
-		slices.SortFunc(c, time.Time.Compare)
-	}
-	// followsCommand reports whether a command came after the prompt and at or before the reply.
-	followsCommand := func(session string, prompt, reply time.Time) bool {
-		c := a.commands[session]
-		i := sort.Search(len(c), func(i int) bool { return c[i].After(reply) })
-		return i > 0 && c[i-1].After(prompt)
+	slices.SortStableFunc(a.steps, func(x, y *Prompt) int { return y.Time.Compare(x.Time) })
+	for _, p := range a.steps {
+		for _, s := range p.sessions {
+			a.stepsIn[s] = append(a.stepsIn[s], p)
+		}
 	}
 	for _, r := range a.replies {
-		ps := bySession[r.session]
-		i := sort.Search(len(ps), func(i int) bool { return !ps[i].Time.After(r.t) })
-		if i < len(ps) && !followsCommand(r.session, ps[i].Time, r.t) {
-			ps[i].Tokens.add(r.tok)
-			ps[i].Replies++
+		steps := a.stepsIn[r.session]
+		i := sort.Search(len(steps), func(i int) bool { return !steps[i].Time.After(r.t) })
+		if i == len(steps) {
+			a.unattributed[r.session] += r.tok.Total()
+			continue
 		}
+		steps[i].Tokens.add(r.tok)
+		steps[i].Replies++
 	}
-	for i := range a.prompts {
-		a.prompts[i].Total = a.prompts[i].Tokens.Total()
+	for _, p := range a.steps {
+		p.Total = p.Tokens.Total()
 	}
 }
 
@@ -609,10 +741,11 @@ func promptLevel(total int64, median float64, rated int) string {
 	return ""
 }
 
-// ratePrompts sets levels and the heavy totals, and picks the most expensive prompts.
+// ratePrompts sets levels and the heavy totals, and picks the most expensive prompts. Commands are
+// rated against the prompt median but count toward nothing else.
 func (a *aggregator) ratePrompts() {
 	var totals []int64
-	for _, p := range a.prompts {
+	for _, p := range a.prompts.items {
 		if p.Total > 0 {
 			totals = append(totals, p.Total)
 		}
@@ -620,8 +753,8 @@ func (a *aggregator) ratePrompts() {
 	slices.Sort(totals)
 	a.rep.MedianPrompt = median(totals)
 	top := []Prompt{}
-	for i := range a.prompts {
-		p := &a.prompts[i]
+	for i := range a.prompts.items {
+		p := &a.prompts.items[i]
 		p.Level = promptLevel(p.Total, a.rep.MedianPrompt, len(totals))
 		if p.Level != "" {
 			a.rep.HeavyPrompts++
@@ -633,19 +766,89 @@ func (a *aggregator) ratePrompts() {
 	}
 	sort.SliceStable(top, func(i, j int) bool { return top[i].Total > top[j].Total })
 	a.rep.TopPrompts = top[:min(len(top), maxTopPrompts)]
+	for i := range a.commands.items {
+		c := &a.commands.items[i]
+		c.Level = promptLevel(c.Total, a.rep.MedianPrompt, len(totals))
+	}
+}
+
+// buildFlows turns sessions into chains of steps, most heavy spend first. It needs attributed and
+// rated steps, and labelled sessions.
+func (a *aggregator) buildFlows() {
+	own := map[string][]Prompt{}
+	for _, p := range slices.Backward(a.steps) {
+		own[p.SessionID] = append(own[p.SessionID], *p)
+	}
+	flows, heavy := []Flow{}, []Flow{}
+	for id, steps := range own {
+		f := a.flow(id, steps)
+		flows = append(flows, f)
+		if f.HeavySteps > 0 {
+			heavy = append(heavy, f)
+			if len(f.PRs) > 0 {
+				a.rep.HeavySessionPRs++
+			}
+		}
+	}
+	a.rep.HeavySessions = len(heavy)
+	if len(heavy) > 0 {
+		flows = heavy
+	}
+	slices.SortFunc(flows, func(x, y Flow) int {
+		return cmp.Or(cmp.Compare(y.HeavyTokens, x.HeavyTokens), cmp.Compare(y.Total, x.Total),
+			cmp.Compare(x.SessionID, y.SessionID))
+	})
+	a.rep.Flows = flows[:min(len(flows), maxFlows)]
+}
+
+// flow describes one session from its own steps, oldest first.
+func (a *aggregator) flow(id string, steps []Prompt) Flow {
+	f := Flow{SessionID: id, Project: steps[0].Project, Title: sessionTitle(steps[0].Text),
+		UnattributedTokens: a.unattributed[id], PRs: []PR{}}
+	if b := a.session[id]; b != nil {
+		f.Project = b.Project
+		// A session that only holds commands has no title.
+		if b.Title != "" {
+			f.Title = b.Title
+		}
+	}
+	omitted := max(0, len(steps)-maxFlowSteps)
+	for i, p := range steps {
+		f.Total += p.Total
+		if p.Level != "" {
+			f.HeavySteps++
+			f.HeavyTokens += p.Total
+		}
+		if i < omitted {
+			f.OmittedTokens += p.Total
+		}
+	}
+	for _, p := range a.stepsIn[id] {
+		if p.SessionID != id {
+			f.SharedSteps++
+		}
+	}
+	for _, pr := range a.links[id] {
+		pr.Step = sort.Search(len(steps), func(i int) bool { return steps[i].Time.After(pr.Time) })
+		f.PRs = append(f.PRs, pr)
+	}
+	slices.SortFunc(f.PRs, func(x, y PR) int { return cmp.Or(x.Time.Compare(y.Time), cmp.Compare(x.URL, y.URL)) })
+	f.OmittedSteps, f.Steps = omitted, steps[omitted:]
+	return f
 }
 
 func (a *aggregator) finish() *Report {
-	a.rep.Prompts = len(a.prompts)
-	for _, p := range a.prompts {
+	a.rep.Prompts = len(a.prompts.items)
+	for _, p := range a.prompts.items {
 		bucket(a.session, p.SessionID).Prompts++
 		bucket(a.project, p.Project).Prompts++
 		bucket(a.day, dayKey(p.Time)).Prompts++
 	}
-	sort.SliceStable(a.prompts, func(i, j int) bool { return a.prompts[i].Time.After(a.prompts[j].Time) })
+	slices.SortStableFunc(a.prompts.items, func(x, y Prompt) int { return y.Time.Compare(x.Time) })
 	a.labelSessions()
 	a.attribute()
 	a.ratePrompts()
+	a.buildFlows()
 	for _, r := range a.replies {
 		a.rep.Totals.add(r.tok)
 		a.rep.Messages++
@@ -665,12 +868,9 @@ func (a *aggregator) finish() *Report {
 	if len(a.rep.BySession) > maxSessions {
 		a.rep.BySession = a.rep.BySession[:maxSessions]
 	}
-	if len(a.prompts) > maxPrompts {
-		a.prompts = a.prompts[:maxPrompts]
+	a.rep.Recent = a.prompts.items[:min(len(a.prompts.items), maxPrompts)]
+	if a.rep.Recent == nil {
+		a.rep.Recent = []Prompt{}
 	}
-	if a.prompts == nil {
-		a.prompts = []Prompt{}
-	}
-	a.rep.Recent = a.prompts
 	return &a.rep
 }
