@@ -137,6 +137,9 @@ export const edgeWidth = (total: number, max: number): number => (total > 0 && m
 
 export const flowTitle = (flow: SessionFlow): string => flow.title || flow.sessionId.slice(0, 8);
 
+/** Keeps a remembered position valid for a list that may have become shorter. */
+export const clampIndex = (i: number, length: number): number => Math.max(0, Math.min(i, length - 1));
+
 /** One sentence on how the context changed over a session's steps. */
 export function contextHeadline(steps: Pick<UsagePrompt, 'context'>[]): string {
   const sizes = steps.map((s) => s.context ?? 0).filter((n) => n > 0);

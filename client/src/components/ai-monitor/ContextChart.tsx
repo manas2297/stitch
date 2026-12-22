@@ -1,14 +1,14 @@
 import { useState, type KeyboardEvent } from 'react';
 import { FoldVertical } from 'lucide-react';
 
-import { contextHeadline, formatTokens, type SessionFlow } from '@/lib/claudeUsage';
+import { clampIndex, contextHeadline, formatTokens, type SessionFlow } from '@/lib/claudeUsage';
 import { cn } from '@/lib/utils';
 
 const times = (n: number) => (n === 1 ? 'once' : `${n} times`);
 
 /** The context size at each step of a session, with the points where it was compacted. */
 export default function ContextChart({ flow, threshold }: { flow: SessionFlow; threshold: number }) {
-  const [active, setActive] = useState(0);
+  const [remembered, setRemembered] = useState(0);
   const [open, setOpen] = useState(false);
   const steps = flow.steps.map((s, i) => ({
     number: flow.omittedSteps + i + 1,
@@ -22,11 +22,13 @@ export default function ContextChart({ flow, threshold }: { flow: SessionFlow; t
   const peak = steps.find((s) => s.context === max);
   const compactions = steps.reduce((n, s) => n + s.compactions, 0);
   const showThreshold = max >= threshold;
+  // Another range or a rescan can leave the session with fewer steps than when this was set.
+  const active = clampIndex(remembered, steps.length);
   const step = steps[active];
   const contextText = (context: number) => (context > 0 ? `${formatTokens(context)} tokens of context` : 'No context recorded');
 
   const show = (i: number) => {
-    setActive(i);
+    setRemembered(i);
     setOpen(true);
   };
   const onKeyDown = (e: KeyboardEvent) => {
@@ -34,7 +36,7 @@ export default function ContextChart({ flow, threshold }: { flow: SessionFlow; t
     if (e.key === 'Escape') setOpen(false);
     if (next === undefined) return;
     e.preventDefault();
-    show(Math.min(Math.max(next, 0), last));
+    show(clampIndex(next, steps.length));
   };
 
   return (

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  cacheHitRate, contextHeadline, edgeWidth, fillDays, flowNotes, formatShare, formatTimes, formatTokens, openedPRs, prPlace, projectName, promptsByTokens, usageInsights,
+  cacheHitRate, clampIndex, contextHeadline, edgeWidth, fillDays, flowNotes, formatShare, formatTimes, formatTokens, openedPRs, prPlace, projectName, promptsByTokens, usageInsights,
 } from './claudeUsage.ts';
 import type { SessionFlow, SessionPR, UsageBucket, UsageDay, UsagePrompt, UsageReport } from './claudeUsage.ts';
 
@@ -170,6 +170,12 @@ test('insights: per prompt and skipped lines', () => {
 });
 
 const contexts = (...sizes: number[]) => sizes.map((context) => ({ context })) as UsagePrompt[];
+
+test('clampIndex: a remembered step survives fewer steps', () => {
+  assert.deepEqual([-1, 0, 4, 5, 99].map((i) => clampIndex(i, 5)), [0, 0, 4, 4, 4]);
+  assert.equal(clampIndex(61, 1), 0);
+  assert.equal(clampIndex(3, 0), 0);
+});
 
 test('contextHeadline', () => {
   const cases: [number[], string][] = [
