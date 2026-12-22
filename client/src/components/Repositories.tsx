@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import type { ContributionGraph } from '@/lib/contributions';
 import { buildRepoRows, compareRows, hasUnsavedWork, STATUS_META, statusCounts, type RepoRow, type RepoStatus } from '@/lib/repoHealth';
+import { matchesVisibility, visibilityCounts, type VisibilityFilter } from '@/lib/repoVisibility';
 import { cn } from '@/lib/utils';
 import { confirmDialog } from '../helper/confirm';
 import useAppStore from '../store/useAppStore';
@@ -71,6 +72,7 @@ export default function Repositories() {
 
   const [filter, setFilter] = useState<Filter>('all');
   const [kind, setKind] = useState<Kind>('all');
+  const [visibility, setVisibility] = useState<VisibilityFilter>('all');
   const [sort, setSort] = useState<Sort>('health');
   const [query, setQuery] = useState('');
   // Keep the key, not the row, so the workspace always shows live data (e.g. after the local scan lands).
@@ -88,6 +90,7 @@ export default function Repositories() {
   const unsaved = rows.filter(hasUnsavedWork).length;
   const stale = rows.filter(isStale).length;
   const major = rows.filter((r) => r.isMajor);
+  const visCounts = visibilityCounts(rows);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -99,9 +102,10 @@ export default function Repositories() {
         return filter === 'all' || r.status === filter;
       })
       .filter((r) => kind === 'all' || (kind === 'github' ? r.kind !== 'local' : r.kind !== 'github'))
+      .filter((r) => matchesVisibility(r.isPrivate, visibility))
       .filter((r) => !q || [r.name, r.slug, r.path, r.topLanguage, r.branch].some((v) => v?.toLowerCase().includes(q)))
       .sort(SORTS[sort].compare);
-  }, [rows, filter, kind, sort, query]);
+  }, [rows, filter, kind, visibility, sort, query]);
 
   const actions: RowActions = {
     focus: async (row) => {
@@ -258,6 +262,16 @@ export default function Repositories() {
                     <SelectItem value="github">On GitHub</SelectItem>
                   </SelectContent>
                 </Select>
+                <Select value={visibility} onValueChange={(v) => setVisibility(v as VisibilityFilter)}>
+                  <SelectTrigger className="w-36" aria-label="Repository visibility">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All visibility</SelectItem>
+                    <SelectItem value="public">Public ({visCounts.public})</SelectItem>
+                    <SelectItem value="private">Private ({visCounts.private})</SelectItem>
+                  </SelectContent>
+                </Select>
                 <Select value={sort} onValueChange={(v) => setSort(v as Sort)}>
                   <SelectTrigger className="w-40" aria-label="Sort by">
                     <SelectValue />
@@ -289,13 +303,14 @@ export default function Repositories() {
               <span>
                 Showing <strong className="text-foreground">{visible.length}</strong> of {rows.length} projects
               </span>
-              {(filter !== 'all' || kind !== 'all' || query) && (
+              {(filter !== 'all' || kind !== 'all' || visibility !== 'all' || query) && (
                 <Button
                   size="xs"
                   variant="ghost"
                   onClick={() => {
                     setFilter('all');
                     setKind('all');
+                    setVisibility('all');
                     setQuery('');
                   }}
                 >
