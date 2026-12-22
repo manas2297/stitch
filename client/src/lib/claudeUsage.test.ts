@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { cacheHitRate, fillDays, formatTokens, projectName, usageInsights } from './claudeUsage.ts';
+import type { UsageBucket, UsageDay, UsageReport } from './claudeUsage.ts';
+
+const tokens = (o = {}) => ({ input: 0, output: 0, cacheCreation: 0, cacheRead: 0, ...o });
+const bucket = (key: string, total: number, o = {}): UsageBucket => ({
+  key, total, tokens: tokens({ output: total }), messages: 0, prompts: 0, ...o,
+});
+// A report that triggers no insight: no input, prompts, or ranked buckets.
+const report = (o = {}): UsageReport => ({
+  exists: true, since: '', totals: tokens(), total: 100, messages: 0, promptCount: 0,
+  byDay: [], byModel: [], byProject: [], bySession: [], recentPrompts: [], skippedLines: 0, ...o,
+});
+const series = (totals: number[]): UsageDay[] =>
+  totals.map((total, i) => ({ date: `2026-01-${String(i + 1).padStart(2, '0')}`, total, output: 0, prompts: 0 }));
+const titles = (r: UsageReport, d: UsageDay[] = []) => usageInsights(r, d).map((i) => i.title);
+const hit = (read: number) => usageInsights(report({ totals: tokens({ input: 1000 - read, cacheRead: read }) }), []);
+
+test('fillDays: covers the range, fills gaps, ends today, crosses months', () => {
+  const got = fillDays(
+    [bucket('2026-02-28', 5, { prompts: 2 }), bucket('2026-03-02', 9), bucket('2026-01-01', 99)],
+    4,
+    new Date(2026, 2, 2, 23, 59),
+  );
+  assert.deepEqual(got, [
+    { date: '2026-02-27', total: 0, output: 0, prompts: 0 },
+    { date: '2026-02-28', total: 5, output: 5, prompts: 2 },
+    { date: '2026-03-01', total: 0, output: 0, prompts: 0 },
+    { date: '2026-03-02', total: 9, output: 9, prompts: 0 },
+  ]);
+});
+
+test('cacheHitRate: ignores output, null without input', () => {
+  assert.equal(cacheHitRate(tokens({ input: 1, cacheCreation: 1, cacheRead: 2, output: 50 })), 0.5);
+  assert.equal(cacheHitRate(tokens({ output: 50 })), null);
+});
+
+test('formatTokens', () => {
+  assert.deepEqual([0, 999, 1500, 216_696_590].map(formatTokens), ['0', '999', '1.5K', '216.7M']);
+});
+
+test('projectName: last segment, or the key itself', () => {
+  assert.equal(projectName('/Users/x/code/app/'), 'app');
+  assert.equal(projectName('/'), '/');
+});
+
+test('insights: none for an empty report', () => {
+  assert.deepEqual(usageInsights(report({ total: 0, skippedLines: 3 }), series([0, 0])), []);
+});
+
+test('insights: cache thresholds', () => {
+  assert.deepEqual([800, 799, 500, 499].map((n) => hit(n)[0].level), ['good', 'info', 'info', 'warn']);
+  assert.deepEqual(titles(report()), []);
+});
+
+test('insights: week on week', () => {
+  const weeks = (prev: number, last: number, length = 30) =>
+    series(Array.from({ length }, (_, i) => (i >= length - 7 ? last : i >= length - 14 ? prev : 0)));
+  assert.deepEqual(titles(report(), weeks(100, 125)), ['Usage is up 25% week on week']);
+  assert.deepEqual(titles(report(), weeks(100, 75)), ['Usage is down 25% week on week']);
+  assert.deepEqual(titles(report(), weeks(100, 124)), []);
+  assert.deepEqual(titles(report(), weeks(0, 100)), []);
+  assert.deepEqual(titles(report(), weeks(100, 125, 29)), []);
+});
+
+test('insights: peak day', () => {
+  // mean of 1, 1, 4 is 2, so the peak is exactly twice the average
+  const at = usageInsights(report(), series([1, 0, 1, 4]));
+  assert.equal(at.length, 1);
+  assert.match(at[0].title, /^Busiest day/);
+  assert.match(at[0].detail, /2\.0×/);
+  assert.deepEqual(titles(report(), series([1, 1, 3])), []);
+  assert.deepEqual(titles(report(), series([1, 9])), []);
+});
+
+test('insights: top session, project and model shares', () => {
+  const pair = (top: number) => [bucket('/r/top', top), bucket('/r/rest', 1)];
+  assert.match(titles(report({ bySession: pair(30) }))[0], /^One session used 30%/);
+  assert.deepEqual(titles(report({ bySession: pair(29) })), []);
+  assert.deepEqual(titles(report({ byProject: pair(50) })), ['Most usage is in top']);
+  assert.deepEqual(titles(report({ byProject: pair(49) })), []);
+  assert.deepEqual(titles(report({ byModel: pair(80) })), ['/r/top handles most of the work']);
+  assert.deepEqual(titles(report({ byModel: pair(79) })), []);
+  const single = [bucket('only', 100)];
+  assert.deepEqual(titles(report({ bySession: single, byProject: single, byModel: single })), []);
+});
+
+test('insights: per prompt and skipped lines', () => {
+  const got = usageInsights(report({ total: 3000, promptCount: 2, messages: 5, skippedLines: 1 }), []);
+  assert.deepEqual(got.map((i) => i.title), ['About 1.5K tokens per prompt', '1 transcript line could not be read']);
+  assert.match(got[0].detail, /2\.5 replies/);
+});
+
+test('insights: fixed order', () => {
+  const two = [bucket('a', 90), bucket('b', 10)];
+  const days = series([...Array(23).fill(0), 1, 1, 1, 1, 1, 1, 50]);
+  days[20].total = 1;
+  const got = titles(
+    report({
+      totals: tokens({ input: 1, cacheRead: 9 }), promptCount: 1, messages: 1, skippedLines: 2,
+      byModel: two, byProject: two, bySession: two,
+    }),
+    days,
+  );
+  const order = [/^Cache/, /^Usage is up/, /^Busiest/, /^One session/, /^Most usage/, /handles/, /per prompt/, /transcript/];
+  assert.equal(got.length, order.length);
+  order.forEach((re, i) => assert.match(got[i], re));
+});

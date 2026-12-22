@@ -1,0 +1,185 @@
+import type { Insight } from '@/components/ai-monitor/types';
+
+// Shapes returned by GET /api/usage/claude (backend/internal/server/usage).
+export interface Tokens {
+  input: number;
+  output: number;
+  cacheCreation: number;
+  cacheRead: number;
+}
+
+export interface UsageBucket {
+  key: string;
+  tokens: Tokens;
+  total: number;
+  messages: number;
+  prompts: number;
+  /** Session buckets only. */
+  project?: string;
+  title?: string;
+}
+
+export interface UsagePrompt {
+  time: string;
+  sessionId: string;
+  project: string;
+  text: string;
+  truncated: boolean;
+}
+
+export interface UsageReport {
+  exists: boolean;
+  since: string;
+  totals: Tokens;
+  total: number;
+  messages: number;
+  promptCount: number;
+  byDay: UsageBucket[];
+  byModel: UsageBucket[];
+  byProject: UsageBucket[];
+  bySession: UsageBucket[];
+  recentPrompts: UsagePrompt[];
+  skippedLines: number;
+}
+
+export interface UsageDay {
+  /** Local calendar day, YYYY-MM-DD. */
+  date: string;
+  total: number;
+  output: number;
+  prompts: number;
+}
+
+/** The backend returns at most this many sessions. */
+export const SESSION_CAP = 200;
+
+// Fixed locale: token counts read as K/M/B everywhere, including locales that group in lakhs.
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+
+export const formatTokens = (n: number): string => compact.format(n);
+
+/** Last path segment, enough to recognise a project; show the full path in a title. */
+export const projectName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
+function dayKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** One entry per calendar day, oldest first and ending today; days without activity are zero. */
+export function fillDays(byDay: UsageBucket[], days: number, today = new Date()): UsageDay[] {
+  const found = new Map(byDay.map((b) => [b.key, b]));
+  return Array.from({ length: days }, (_, i) => {
+    const date = dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (days - 1 - i)));
+    const b = found.get(date);
+    return { date, total: b?.total ?? 0, output: b?.tokens.output ?? 0, prompts: b?.prompts ?? 0 };
+  });
+}
+
+/** Share of input tokens served from cache, or null when there was no input. */
+export function cacheHitRate(t: Tokens): number | null {
+  const input = t.input + t.cacheCreation + t.cacheRead;
+  return input > 0 ? t.cacheRead / input : null;
+}
+
+const pct = (ratio: number) => `${Math.round(ratio * 100)}%`;
+const sum = (days: UsageDay[]) => days.reduce((a, d) => a + d.total, 0);
+
+function dayLabel(date: string): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+/** Plain-language observations about a report. `days` is the filled series for the same range. */
+export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] {
+  if (report.total === 0) return [];
+  const out: Insight[] = [];
+
+  const hit = cacheHitRate(report.totals);
+  if (hit !== null) {
+    if (hit >= 0.8) {
+      out.push({ level: 'good', title: 'Cache is working well', detail: `${pct(hit)} of input tokens came from cache.` });
+    } else if (hit >= 0.5) {
+      out.push({ level: 'info', title: `Cache hit rate is ${pct(hit)}`, detail: 'The rest of the input was sent fresh or written to cache.' });
+    } else {
+      out.push({
+        level: 'warn',
+        title: 'Low cache reuse',
+        detail: `Only ${pct(hit)} of input tokens came from cache. Long gaps between prompts or frequent new sessions may be resending context.`,
+      });
+    }
+  }
+
+  if (days.length >= 30) {
+    const last = sum(days.slice(-7));
+    const previous = sum(days.slice(-14, -7));
+    if (last > 0 && previous > 0) {
+      const change = (last - previous) / previous;
+      if (Math.abs(change) >= 0.25) {
+        out.push({
+          level: 'info',
+          title: `Usage is ${change > 0 ? 'up' : 'down'} ${pct(Math.abs(change))} week on week`,
+          detail: `${formatTokens(last)} tokens in the last 7 days, ${formatTokens(previous)} in the 7 before.`,
+        });
+      }
+    }
+  }
+
+  const active = days.filter((d) => d.total > 0);
+  if (active.length >= 3) {
+    const mean = sum(active) / active.length;
+    const peak = active.reduce((a, d) => (d.total > a.total ? d : a));
+    if (peak.total >= 2 * mean) {
+      out.push({
+        level: 'info',
+        title: `Busiest day was ${dayLabel(peak.date)}`,
+        detail: `${formatTokens(peak.total)} tokens, ${(peak.total / mean).toFixed(1)}× your average active day.`,
+      });
+    }
+  }
+
+  const session = report.bySession[0];
+  if (report.bySession.length >= 2 && session.total / report.total >= 0.3) {
+    out.push({
+      level: 'warn',
+      title: `One session used ${pct(session.total / report.total)} of your tokens`,
+      detail: `“${session.title || session.key.slice(0, 8)}”. Long sessions resend their history each turn, so a fresh session per task may use less.`,
+    });
+  }
+
+  const project = report.byProject[0];
+  if (report.byProject.length >= 2 && project.total / report.total >= 0.5) {
+    out.push({
+      level: 'info',
+      title: `Most usage is in ${projectName(project.key)}`,
+      detail: `It accounts for ${pct(project.total / report.total)} of tokens across ${report.byProject.length} projects.`,
+    });
+  }
+
+  const model = report.byModel[0];
+  if (report.byModel.length >= 2 && model.total / report.total >= 0.8) {
+    out.push({
+      level: 'info',
+      title: `${model.key} handles most of the work`,
+      detail: `It used ${pct(model.total / report.total)} of tokens. A smaller model may suit simpler tasks.`,
+    });
+  }
+
+  if (report.promptCount > 0) {
+    out.push({
+      level: 'info',
+      title: `About ${formatTokens(report.total / report.promptCount)} tokens per prompt`,
+      detail: `Each prompt led to ${(report.messages / report.promptCount).toFixed(1)} replies on average, counting tool steps and subagents.`,
+    });
+  }
+
+  if (report.skippedLines > 0) {
+    const one = report.skippedLines === 1;
+    out.push({
+      level: 'info',
+      title: `${report.skippedLines} transcript ${one ? 'line' : 'lines'} could not be read`,
+      detail: 'Totals may be slightly low.',
+    });
+  }
+
+  return out;
+}
