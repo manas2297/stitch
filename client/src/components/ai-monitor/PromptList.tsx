@@ -1,25 +1,35 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Search } from 'lucide-react';
+import { ArrowRight, Flame, Search } from 'lucide-react';
 
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { formatTimes, formatTokens, projectName, promptsByTokens, type UsagePrompt, type UsageReport } from '@/lib/claudeUsage';
+import { flowTitle, formatTimes, formatTokens, projectName, promptsByTokens, type UsagePrompt, type UsageReport } from '@/lib/claudeUsage';
+import type { PromptSort, ViewLink } from '@/lib/monitorView';
 import { cn } from '@/lib/utils';
 import { PROMPT_LEVELS, formatCount, formatDate, timeAgo } from './format';
 
 const PAGE = 20;
 
-type Sort = 'newest' | 'tokens';
-
 /** Searchable prompt history with the tokens each prompt led to; expensive prompts are highlighted. */
-export default function PromptList({ report }: { report: UsageReport }) {
+export default function PromptList({
+  report,
+  sort,
+  onSort,
+  onOpen,
+}: {
+  report: UsageReport;
+  sort: PromptSort;
+  onSort: (sort: PromptSort) => void;
+  onOpen: (link: ViewLink) => void;
+}) {
   const [query, setQuery] = useState('');
-  const [sort, setSort] = useState<Sort>('newest');
   const [limit, setLimit] = useState(PAGE);
   const prompts = useMemo(() => (sort === 'tokens' ? promptsByTokens(report) : report.recentPrompts), [report, sort]);
+
+  const sessions = useMemo(() => new Map(report.sessionFlows.map((f) => [f.sessionId, flowTitle(f)])), [report]);
 
   const q = query.trim().toLowerCase();
   const rows = useMemo(
@@ -47,7 +57,7 @@ export default function PromptList({ report }: { report: UsageReport }) {
         <Tabs
           value={sort}
           onValueChange={(v) => {
-            setSort(v as Sort);
+            onSort(v as PromptSort);
             setLimit(PAGE);
           }}
         >
@@ -70,7 +80,14 @@ export default function PromptList({ report }: { report: UsageReport }) {
         <ul className="divide-y overflow-hidden rounded-lg border">
           {visible.map((p, i) => (
             // While searching, show the whole text so the match is never hidden.
-            <PromptRow key={`${p.sessionId}:${p.time}:${i}`} prompt={p} median={report.medianPromptTokens} showAll={q !== ''} />
+            <PromptRow
+              key={`${p.sessionId}:${p.time}:${i}`}
+              prompt={p}
+              median={report.medianPromptTokens}
+              showAll={q !== ''}
+              session={sessions.get(p.sessionId)}
+              onOpen={() => onOpen({ view: 'sessions', sessionId: p.sessionId })}
+            />
           ))}
         </ul>
       )}
@@ -91,7 +108,20 @@ export default function PromptList({ report }: { report: UsageReport }) {
   );
 }
 
-function PromptRow({ prompt: p, median, showAll }: { prompt: UsagePrompt; median: number; showAll: boolean }) {
+function PromptRow({
+  prompt: p,
+  median,
+  showAll,
+  session,
+  onOpen,
+}: {
+  prompt: UsagePrompt;
+  median: number;
+  showAll: boolean;
+  /** Title of the prompt's session, when that session can be opened. */
+  session?: string;
+  onOpen: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [clipped, setClipped] = useState(false);
   const text = useRef<HTMLParagraphElement>(null);
@@ -144,6 +174,11 @@ function PromptRow({ prompt: p, median, showAll }: { prompt: UsagePrompt; median
           <button type="button" className="hover:text-foreground underline" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
             {open ? 'Show less' : 'Show full text'}
           </button>
+        )}
+        {session !== undefined && (
+          <Button size="xs" variant="ghost" className="ml-auto" aria-label={`Open session ${session}`} onClick={onOpen}>
+            Open session <ArrowRight />
+          </Button>
         )}
       </div>
     </li>

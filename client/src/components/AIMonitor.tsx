@@ -14,6 +14,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { EmptyState } from '@/components/ui/EmptyState';
 import { StatCard } from '@/components/ui/StatCard';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { RANGES, VIEWS, parseRange, parseView, type MonitorView, type PromptSort, type ViewLink } from '@/lib/monitorView';
 import { cn } from '@/lib/utils';
 import { apiFetch } from '../store/useAppStore';
 import ActivityChart from './ai-monitor/ActivityChart';
@@ -23,6 +24,7 @@ import { formatBytes, formatCount, timeAgo } from './ai-monitor/format';
 import InsightList from './ai-monitor/InsightList';
 import SessionsTable from './ai-monitor/SessionsTable';
 import UsagePanel from './ai-monitor/UsagePanel';
+import useClaudeUsage from './ai-monitor/useClaudeUsage';
 import type { ActionInfo, ActionRef, CleanupResult, CleanupTarget, ProviderInfo, Report } from './ai-monitor/types';
 import LoadingState, { ErrorMessage } from './layout/LoadingState';
 import PageHeader from './layout/PageHeader';
@@ -30,8 +32,7 @@ import { useToast } from './Toast';
 
 const STORAGE_KEY = 'stitch.aiMonitor.provider';
 const VIEW_KEY = 'stitch.aiMonitor.view';
-
-type View = 'storage' | 'usage';
+const RANGE_KEY = 'stitch.aiMonitor.range';
 
 function readSaved(key: string): string | null {
   try {
@@ -61,8 +62,15 @@ export default function AIMonitor() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [target, setTarget] = useState<CleanupTarget | null>(null);
-  const [view, setView] = useState<View>(() => (readSaved(VIEW_KEY) === 'usage' ? 'usage' : 'storage'));
+  const [view, setView] = useState(() => parseView(readSaved(VIEW_KEY)));
+  const [range, setRange] = useState(() => parseRange(readSaved(RANGE_KEY)));
   const [refreshKey, setRefreshKey] = useState(0);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [promptSort, setPromptSort] = useState<PromptSort>('newest');
+  // Counts links followed into another view, each of which moves the page and the focus.
+  const [jumps, setJumps] = useState(0);
+  const viewRow = useRef<HTMLDivElement>(null);
+  const viewHeading = useRef<HTMLHeadingElement>(null);
   const cleanupRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -99,15 +107,38 @@ export default function AIMonitor() {
     load(provider);
   }, [provider, load]);
 
-  const changeView = (next: View) => {
+  // Only Claude Code records token usage that Stitch can read.
+  const usageView = provider === 'claude' && view !== 'storage' ? view : null;
+  const usage = useClaudeUsage(usageView !== null, range, refreshKey);
+  const busy = loading || (usageView !== null && usage.loading);
+
+  useEffect(() => {
+    if (jumps === 0) return;
+    viewRow.current?.scrollIntoView({ block: 'start' });
+    viewHeading.current?.focus({ preventScroll: true });
+  }, [jumps]);
+
+  const changeView = (next: MonitorView) => {
     setView(next);
     save(VIEW_KEY, next);
+  };
+
+  const changeRange = (next: number) => {
+    setRange(next);
+    save(RANGE_KEY, String(next));
+  };
+
+  const openLink = (link: ViewLink) => {
+    if (link.view === 'prompts') setPromptSort(link.sort);
+    else if (link.sessionId) setSessionId(link.sessionId);
+    changeView(link.view);
+    setJumps((n) => n + 1);
   };
 
   const rescan = () => {
     if (!provider) return;
     load(provider);
-    setRefreshKey((k) => k + 1);
+    if (provider === 'claude') setRefreshKey((k) => k + 1);
   };
 
   const openAction = (ref: ActionRef) => {
@@ -119,12 +150,11 @@ export default function AIMonitor() {
     setTarget(null);
     const failed = result.failed ? `, ${result.failed} could not be removed` : '';
     toast(`Freed ${formatBytes(result.freedBytes)} (${formatCount(result.deleted)} files${failed}).`, result.failed ? 'warning' : 'success');
-    if (provider) load(provider);
+    // Deleted sessions also leave the usage figures.
+    rescan();
   };
 
   const sessions = report?.sessions;
-  // Only Claude Code records token usage that Stitch can read.
-  const showUsage = provider === 'claude' && view === 'usage';
 
   return (
     <section id="ai-monitor-section">
@@ -133,13 +163,13 @@ export default function AIMonitor() {
         description="How you use your AI tools, what they leave on disk, and what can be cleaned up."
         actions={
           <>
-            {report && !showUsage && (
+            {report && !usageView && (
               <span className="text-muted-foreground text-xs">
                 Scanned {timeAgo(report.scannedAt)} · {report.scanMs} ms
               </span>
             )}
-            <Button variant="outline" size="sm" onClick={rescan} disabled={loading || !provider}>
-              <RefreshCw className={cn(loading && 'animate-spin')} /> Rescan
+            <Button variant="outline" size="sm" onClick={rescan} disabled={busy || !provider}>
+              <RefreshCw className={cn(busy && 'animate-spin')} /> Rescan
             </Button>
           </>
         }
@@ -147,7 +177,7 @@ export default function AIMonitor() {
 
       {providers.length > 0 && provider && (
         <Tabs value={provider} onValueChange={setProvider} className="mb-6">
-          <TabsList className="h-auto flex-wrap">
+          <TabsList className="h-auto! flex-wrap">
             {providers.map((p) => (
               <TabsTrigger key={p.id} value={p.id} className={cn('px-3', !p.exists && 'opacity-60')}>
                 {p.label}
@@ -159,24 +189,48 @@ export default function AIMonitor() {
       )}
 
       {provider === 'claude' && (
-        <Tabs value={view} onValueChange={(v) => changeView(v as View)} className="mb-6">
-          <TabsList aria-label="Claude view">
-            <TabsTrigger value="storage" className="px-3">
-              Storage
-            </TabsTrigger>
-            <TabsTrigger value="usage" className="px-3">
-              Usage
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
+        // The margin clears the sticky top bar.
+        <div ref={viewRow} className="mb-6 flex scroll-mt-18 flex-wrap items-center justify-between gap-3">
+          <Tabs value={view} onValueChange={(v) => changeView(v as MonitorView)}>
+            <TabsList aria-label="Claude view">
+              {VIEWS.map((v) => (
+                <TabsTrigger key={v.id} value={v.id} className="px-3">
+                  {v.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+          {usageView && (
+            <Tabs value={String(range)} onValueChange={(v) => changeRange(Number(v))}>
+              <TabsList aria-label="Usage range">
+                {RANGES.map((r) => (
+                  <TabsTrigger key={r} value={String(r)} className="px-3 text-xs">
+                    {r} days
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+          )}
+        </div>
       )}
 
-      {showUsage && <UsagePanel refreshKey={refreshKey} />}
+      {usageView && (
+        <UsagePanel
+          view={usageView}
+          usage={usage}
+          sessionId={sessionId}
+          onSession={setSessionId}
+          sort={promptSort}
+          onSort={setPromptSort}
+          onOpen={openLink}
+          headingRef={viewHeading}
+        />
+      )}
 
-      {!showUsage && error && <ErrorMessage>{error}</ErrorMessage>}
-      {!showUsage && loading && !report && <LoadingState label="Scanning…" />}
+      {!usageView && error && <ErrorMessage>{error}</ErrorMessage>}
+      {!usageView && loading && !report && <LoadingState label="Scanning…" />}
 
-      {!showUsage && report && !report.exists && (
+      {!usageView && report && !report.exists && (
         <Card>
           <EmptyState
             icon={FolderSearch}
@@ -186,7 +240,7 @@ export default function AIMonitor() {
         </Card>
       )}
 
-      {!showUsage && report && report.exists && sessions && (
+      {!usageView && report && report.exists && sessions && (
         <div className={cn('flex flex-col gap-6 transition-opacity', loading && 'opacity-60')}>
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             <StatCard

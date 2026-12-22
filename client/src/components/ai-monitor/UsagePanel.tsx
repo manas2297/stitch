@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, type Ref } from 'react';
 import { DatabaseZap, FolderSearch, MessageSquareText, PenLine, Sigma } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { StatCard } from '@/components/ui/StatCard';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   SESSION_CAP,
   cacheHitRate,
@@ -15,8 +14,8 @@ import {
   type UsageBucket,
   type UsageReport,
 } from '@/lib/claudeUsage';
+import type { PromptSort, UsageView, ViewLink } from '@/lib/monitorView';
 import { cn } from '@/lib/utils';
-import { apiFetch } from '../../store/useAppStore';
 import LoadingState, { ErrorMessage } from '../layout/LoadingState';
 import BarList, { type BarItem } from './BarList';
 import { formatCount } from './format';
@@ -24,8 +23,9 @@ import InsightList from './InsightList';
 import PromptList from './PromptList';
 import SessionFlow from './SessionFlow';
 import UsageChart from './UsageChart';
-
-const RANGES = [7, 30, 90];
+import type useClaudeUsage from './useClaudeUsage';
+import type { LoadedUsage } from './useClaudeUsage';
+import ViewHeading from './ViewHeading';
 
 const toItem = (b: UsageBucket, label: BarItem['label'], sub?: BarItem['sub']): BarItem => ({
   key: b.key,
@@ -35,57 +35,31 @@ const toItem = (b: UsageBucket, label: BarItem['label'], sub?: BarItem['sub']): 
   sub,
 });
 
-/** Claude token usage, insights and prompt history, read from local Claude Code transcripts. */
-export default function UsagePanel({ refreshKey }: { refreshKey: number }) {
-  const [range, setRange] = useState(30);
-  // The range travels with its report, so the chart never mixes a new range with old data.
-  const [data, setData] = useState<{ report: UsageReport; range: number } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let stale = false;
-    setLoading(true);
-    setError(null);
-    (async () => {
-      try {
-        const res = await apiFetch(`/api/usage/claude?days=${range}`);
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Failed to read Claude usage');
-        if (!stale) setData({ report: json, range });
-      } catch (e) {
-        if (stale) return;
-        setError(e.message);
-        setData(null);
-      } finally {
-        if (!stale) setLoading(false);
-      }
-    })();
-    return () => {
-      stale = true;
-    };
-  }, [range, refreshKey]);
-
-  const days = useMemo(() => (data ? fillDays(data.report.byDay, data.range) : []), [data]);
-  const insights = useMemo(() => (data ? usageInsights(data.report, days) : []), [data, days]);
+/** One view of Claude token usage, read from local Claude Code transcripts. */
+export default function UsagePanel({
+  view,
+  usage: { data, loading, error },
+  sessionId,
+  onSession,
+  sort,
+  onSort,
+  onOpen,
+  headingRef,
+}: {
+  view: UsageView;
+  usage: ReturnType<typeof useClaudeUsage>;
+  sessionId: string | null;
+  onSession: (sessionId: string) => void;
+  sort: PromptSort;
+  onSort: (sort: PromptSort) => void;
+  onOpen: (link: ViewLink) => void;
+  headingRef: Ref<HTMLHeadingElement>;
+}) {
   const report = data?.report;
   const active = report && (report.total > 0 || report.promptCount > 0);
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-muted-foreground text-xs">Read from Claude Code transcripts on this machine.</p>
-        <Tabs value={String(range)} onValueChange={(v) => setRange(Number(v))}>
-          <TabsList aria-label="Usage range">
-            {RANGES.map((r) => (
-              <TabsTrigger key={r} value={String(r)} className="px-3 text-xs">
-                {r} days
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-      </div>
-
       {error && <ErrorMessage>{error}</ErrorMessage>}
       {loading && !report && <LoadingState label="Reading transcripts…" />}
 
@@ -103,62 +77,66 @@ export default function UsagePanel({ refreshKey }: { refreshKey: number }) {
 
       {report && active && (
         <div className={cn('flex flex-col gap-6 transition-opacity', loading && 'opacity-60')}>
-          <UsageStats report={report} />
-
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-            <div className="flex min-w-0 flex-col gap-6 lg:col-span-3">
-              <Card>
-                <CardHeader>
-                  <CardTitle>Daily usage</CardTitle>
-                  <CardDescription>Total includes cache reads, which repeat on every turn</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <UsageChart days={days} />
-                </CardContent>
-              </Card>
-              <TokenTypes report={report} />
-            </div>
-            <Card className="lg:col-span-2">
+          {view === 'overview' && <Overview data={data} onOpen={onOpen} />}
+          {view === 'sessions' && (
+            <SessionFlow report={report} selected={sessionId} onSelect={onSession} headingRef={headingRef} />
+          )}
+          {view === 'prompts' && (
+            <Card>
               <CardHeader>
-                <CardTitle>Insights</CardTitle>
-                <CardDescription>Patterns in how you use Claude</CardDescription>
+                <ViewHeading ref={headingRef}>Prompts</ViewHeading>
+                <CardDescription>What you asked Claude, and the tokens used after each prompt</CardDescription>
               </CardHeader>
               <CardContent>
-                {insights.length > 0 ? (
-                  <InsightList insights={insights} />
-                ) : (
-                  <p className="text-muted-foreground text-sm">Not enough activity for insights yet.</p>
-                )}
+                <PromptList report={report} sort={sort} onSort={onSort} onOpen={onOpen} />
               </CardContent>
             </Card>
-          </div>
-
-          <Card className="min-w-0">
-            <CardHeader>
-              <CardTitle>Session flow</CardTitle>
-              <CardDescription>
-                Each step is a prompt or command. The line after it is the tokens used until the next one.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <SessionFlow report={report} />
-            </CardContent>
-          </Card>
-
-          <UsageBreakdowns report={report} />
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Prompts</CardTitle>
-              <CardDescription>What you asked Claude, and the tokens used after each prompt</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <PromptList report={report} />
-            </CardContent>
-          </Card>
+          )}
         </div>
       )}
+
+      <p className="text-muted-foreground text-xs">Read from Claude Code transcripts on this machine.</p>
     </div>
+  );
+}
+
+function Overview({ data: { report, range }, onOpen }: { data: LoadedUsage; onOpen: (link: ViewLink) => void }) {
+  const days = useMemo(() => fillDays(report.byDay, range), [report, range]);
+  const insights = useMemo(() => usageInsights(report, days), [report, days]);
+  return (
+    <>
+      <UsageStats report={report} />
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+        <div className="flex min-w-0 flex-col gap-6 lg:col-span-3">
+          <Card>
+            <CardHeader>
+              <CardTitle>Daily usage</CardTitle>
+              <CardDescription>Total includes cache reads, which repeat on every turn</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <UsageChart days={days} />
+            </CardContent>
+          </Card>
+          <TokenTypes report={report} />
+        </div>
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle>Insights</CardTitle>
+            <CardDescription>Patterns in how you use Claude</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {insights.length > 0 ? (
+              <InsightList insights={insights} onOpen={onOpen} />
+            ) : (
+              <p className="text-muted-foreground text-sm">Not enough activity for insights yet.</p>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      <UsageBreakdowns report={report} onOpen={onOpen} />
+    </>
   );
 }
 
@@ -247,7 +225,8 @@ function TokenTypes({ report: { totals, total } }: { report: UsageReport }) {
   );
 }
 
-function UsageBreakdowns({ report }: { report: UsageReport }) {
+function UsageBreakdowns({ report, onOpen }: { report: UsageReport; onOpen: (link: ViewLink) => void }) {
+  const canOpen = new Set(report.sessionFlows.map((f) => f.sessionId));
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
       <BreakdownCard
@@ -270,13 +249,14 @@ function UsageBreakdowns({ report }: { report: UsageReport }) {
         description="Top 10, named by their title or first prompt"
         total={report.total}
         unit="replies"
-        items={report.bySession.slice(0, 10).map((b) =>
-          toItem(
+        items={report.bySession.slice(0, 10).map((b) => ({
+          ...toItem(
             b,
             <span title={b.title || b.key}>{b.title || b.key.slice(0, 8)}</span>,
             b.project && <span title={b.project}>{projectName(b.project)}</span>,
           ),
-        )}
+          onOpen: canOpen.has(b.key) ? () => onOpen({ view: 'sessions', sessionId: b.key }) : undefined,
+        }))}
       />
     </div>
   );

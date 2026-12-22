@@ -1,30 +1,48 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, type Ref } from 'react';
 
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   flowNotes,
+  flowTitle,
   formatTokens,
   openedPRs,
   projectName,
-  type SessionFlow as Flow,
   type SessionPR,
   type UsageReport,
 } from '@/lib/claudeUsage';
 import LoadingState from '../layout/LoadingState';
+import ContextChart from './ContextChart';
 import { formatCount } from './format';
+import ViewHeading from './ViewHeading';
 
 // React Flow is only needed once a session is drawn.
 const FlowGraph = lazy(() => import('./FlowGraph'));
 
-const flowTitle = (f: Flow) => f.title || f.sessionId.slice(0, 8);
-
-/** Picks a session and draws it: prompts and commands, the tokens used between them, and the PRs it opened. */
-export default function SessionFlow({ report }: { report: UsageReport }) {
-  const [selected, setSelected] = useState<string | null>(null);
+/** One session at a time: how its context grew, then its steps, the tokens between them and the PRs it opened. */
+export default function SessionFlow({
+  report,
+  selected,
+  onSelect,
+  headingRef,
+}: {
+  report: UsageReport;
+  /** Falls back to the first session when it is not in this range. */
+  selected: string | null;
+  onSelect: (sessionId: string) => void;
+  headingRef: Ref<HTMLHeadingElement>;
+}) {
   const flows = report.sessionFlows;
   const flow = flows.find((f) => f.sessionId === selected) ?? flows[0];
 
-  if (!flow) return <p className="text-muted-foreground py-6 text-center text-sm">No prompts in this range.</p>;
+  if (!flow) {
+    return (
+      <div className="flex flex-col gap-2">
+        <ViewHeading ref={headingRef}>Session</ViewHeading>
+        <p className="text-muted-foreground py-6 text-center text-sm">No prompts in this range.</p>
+      </div>
+    );
+  }
 
   const count = flow.omittedSteps + flow.steps.length;
   const notes = flowNotes(flow);
@@ -35,9 +53,10 @@ export default function SessionFlow({ report }: { report: UsageReport }) {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
-        <Select value={flow.sessionId} onValueChange={setSelected}>
+        <ViewHeading ref={headingRef}>Session</ViewHeading>
+        <Select value={flow.sessionId} onValueChange={onSelect}>
           <SelectTrigger aria-label="Session" className="w-full *:data-[slot=select-value]:min-w-0 sm:w-96">
             <SelectValue>
               <span className="truncate">{flowTitle(flow)}</span>
@@ -70,9 +89,32 @@ export default function SessionFlow({ report }: { report: UsageReport }) {
           </p>
         ))}
       </div>
-      <Suspense fallback={<LoadingState label="Drawing session…" />}>
-        <FlowGraph key={flow.sessionId} flow={flow} title={flowTitle(flow)} median={report.medianPromptTokens} />
-      </Suspense>
+
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle>Context</CardTitle>
+          <CardDescription>
+            Every reply resends the conversation so far, so a bigger context makes each prompt cost more.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <ContextChart key={flow.sessionId} flow={flow} threshold={report.largeContextThreshold} />
+        </CardContent>
+      </Card>
+
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle>Session flow</CardTitle>
+          <CardDescription>
+            Each step is a prompt or command. The line after it is the tokens used until the next one.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Suspense fallback={<LoadingState label="Drawing session…" />}>
+            <FlowGraph key={flow.sessionId} flow={flow} title={flowTitle(flow)} median={report.medianPromptTokens} />
+          </Suspense>
+        </CardContent>
+      </Card>
     </div>
   );
 }
