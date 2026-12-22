@@ -10,9 +10,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -123,7 +125,6 @@ type line struct {
 }
 
 type aggregator struct {
-	since   time.Time
 	rep     Report
 	day     map[string]*Bucket
 	model   map[string]*Bucket
@@ -132,12 +133,14 @@ type aggregator struct {
 	prompts []Prompt
 	// Position in prompts by record uuid. A copied or resumed transcript repeats records.
 	promptAt map[string]int
-	// A streamed assistant reply is logged several times with the same ids and growing usage.
-	// Keep only the last record per reply.
-	replies map[string]reply
+	replies  []reply
+	// Position in replies by message and request id. A streamed assistant reply is logged several
+	// times with the same ids and growing usage, and counts once.
+	replyAt map[string]int
 }
 
 type reply struct {
+	key     string
 	t       time.Time
 	session string
 	project string
@@ -173,9 +176,9 @@ func bucket(m map[string]*Bucket, k string) *Bucket {
 // after since (zero means all time). A missing root yields an empty report, not an error.
 func Analyze(root string, since time.Time) (*Report, error) {
 	a := &aggregator{
-		since: since, day: map[string]*Bucket{}, model: map[string]*Bucket{},
-		project: map[string]*Bucket{}, session: map[string]*Bucket{}, replies: map[string]reply{},
-		promptAt: map[string]int{},
+		day: map[string]*Bucket{}, model: map[string]*Bucket{},
+		project: map[string]*Bucket{}, session: map[string]*Bucket{},
+		promptAt: map[string]int{}, replyAt: map[string]int{},
 	}
 	a.rep.Since = since
 	files, err := filepath.Glob(filepath.Join(root, "projects", "*", "*.jsonl"))
@@ -188,6 +191,7 @@ func Analyze(root string, since time.Time) (*Report, error) {
 	if fi, err := os.Stat(filepath.Join(root, "projects")); err == nil && fi.IsDir() {
 		a.rep.Exists = true
 	}
+	var paths []string
 	for _, f := range files {
 		fi, err := os.Lstat(f)
 		if err != nil || !fi.Mode().IsRegular() {
@@ -197,64 +201,94 @@ func Analyze(root string, since time.Time) (*Report, error) {
 		if !since.IsZero() && fi.ModTime().Before(since) {
 			continue
 		}
-		a.readFile(f)
+		paths = append(paths, f)
+	}
+	// Decoding dominates the cost, so files are parsed in parallel, then merged in path order to keep
+	// the result the same on every run.
+	parsed := make([]*fileRecords, len(paths))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range min(len(paths), runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for i := range next {
+				parsed[i] = parseFile(paths[i], since)
+			}
+		})
+	}
+	for i := range paths {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	for _, t := range parsed {
+		a.merge(t)
 	}
 	return a.finish(), nil
 }
 
-// source is the transcript file being read. cwd is the first working directory it records, so a
-// session that later moves into a subfolder still counts as one project.
-type source struct {
+// fileRecords is what one file contributes, before records repeated across files are dropped. cwd is
+// the first working directory it records, so a session that later moves into a subfolder still counts
+// as one project.
+type fileRecords struct {
 	session, fallbackProject, cwd string
+
+	prompts []promptRecord
+	replies []reply
+	skipped int
 }
 
-func (a *aggregator) readFile(path string) {
-	f, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	src := source{
+type promptRecord struct {
+	uuid string
+	Prompt
+}
+
+func parseFile(path string, since time.Time) *fileRecords {
+	t := &fileRecords{
 		session:         strings.TrimSuffix(filepath.Base(path), ".jsonl"),
 		fallbackProject: filepath.Base(filepath.Dir(path)),
 	}
+	f, err := os.Open(path)
+	if err != nil {
+		return t
+	}
+	defer f.Close()
 	r := bufio.NewReaderSize(f, 1<<20)
 	for {
 		b, err := r.ReadBytes('\n')
 		if len(b) > 0 {
-			a.handle(b, &src)
+			t.handle(b, since)
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
-				a.rep.Skipped++
+				t.skipped++
 			}
-			return
+			return t
 		}
 	}
 }
 
-func (a *aggregator) handle(b []byte, src *source) {
+func (t *fileRecords) handle(b []byte, since time.Time) {
 	if len(bytes.TrimSpace(b)) == 0 {
 		return
 	}
 	var l line
 	if err := json.Unmarshal(b, &l); err != nil {
-		a.rep.Skipped++
+		t.skipped++
 		return
 	}
-	if src.cwd == "" {
-		src.cwd = l.Cwd
+	if t.cwd == "" {
+		t.cwd = l.Cwd
 	}
-	if l.Timestamp.IsZero() || (!a.since.IsZero() && l.Timestamp.Before(a.since)) {
+	if l.Timestamp.IsZero() || (!since.IsZero() && l.Timestamp.Before(since)) {
 		return
 	}
 	session := l.SessionID
 	if session == "" {
-		session = src.session
+		session = t.session
 	}
-	project := src.cwd
+	project := t.cwd
 	if project == "" {
-		project = src.fallbackProject
+		project = t.fallbackProject
 	}
 	switch l.Type {
 	case "assistant":
@@ -266,21 +300,8 @@ func (a *aggregator) handle(b []byte, src *source) {
 		if l.Message.ID == "" && l.RequestID == "" {
 			key = session + "|" + l.Timestamp.String()
 		}
-		// Streamed chunks share ids and usage only grows: keep the per-field max, and the
-		// earliest timestamp/session so a copied or resumed transcript cannot move the spend.
-		cur, seen := a.replies[key]
-		nt := Tokens{u.In, u.Out, u.Create, u.Read}
-		if seen {
-			nt = Tokens{max(cur.tok.Input, nt.Input), max(cur.tok.Output, nt.Output),
-				max(cur.tok.CacheCreation, nt.CacheCreation), max(cur.tok.CacheRead, nt.CacheRead)}
-			if l.Timestamp.Before(cur.t) {
-				cur.t, cur.session, cur.project = l.Timestamp, session, project
-			}
-			cur.tok = nt
-			a.replies[key] = cur
-			return
-		}
-		a.replies[key] = reply{l.Timestamp, session, project, l.Message.Model, nt}
+		t.replies = append(t.replies, reply{key, l.Timestamp, session, project, l.Message.Model,
+			Tokens{u.In, u.Out, u.Create, u.Read}})
 	case "user":
 		if l.IsMeta || l.IsSidechain || l.IsCompactSummary || (l.Origin.Kind != "" && l.Origin.Kind != "human") {
 			return
@@ -294,15 +315,38 @@ func (a *aggregator) handle(b []byte, src *source) {
 			p.Text = string([]rune(text)[:maxPromptChars])
 			p.Truncated = true
 		}
-		// Keep the earliest copy, as for replies, so both stay with the same session.
-		if i, seen := a.promptAt[l.UUID]; seen && l.UUID != "" {
-			if p.Time.Before(a.prompts[i].Time) {
-				a.prompts[i] = p
-			}
-			return
+		t.prompts = append(t.prompts, promptRecord{l.UUID, p})
+	}
+}
+
+// merge adds a transcript, dropping records already seen. The earliest copy of a prompt or reply
+// decides its session, so a copied or resumed transcript cannot move the spend.
+func (a *aggregator) merge(t *fileRecords) {
+	a.rep.Skipped += t.skipped
+	for _, r := range t.replies {
+		i, seen := a.replyAt[r.key]
+		if !seen {
+			a.replyAt[r.key] = len(a.replies)
+			a.replies = append(a.replies, r)
+			continue
 		}
-		a.promptAt[l.UUID] = len(a.prompts)
-		a.prompts = append(a.prompts, p)
+		cur := &a.replies[i]
+		// Usage only grows while a reply streams: keep the per-field max.
+		cur.tok = Tokens{max(cur.tok.Input, r.tok.Input), max(cur.tok.Output, r.tok.Output),
+			max(cur.tok.CacheCreation, r.tok.CacheCreation), max(cur.tok.CacheRead, r.tok.CacheRead)}
+		if r.t.Before(cur.t) {
+			cur.t, cur.session, cur.project = r.t, r.session, r.project
+		}
+	}
+	for _, p := range t.prompts {
+		if i, seen := a.promptAt[p.uuid]; seen && p.uuid != "" {
+			if p.Time.Before(a.prompts[i].Time) {
+				a.prompts[i] = p.Prompt
+			}
+			continue
+		}
+		a.promptAt[p.uuid] = len(a.prompts)
+		a.prompts = append(a.prompts, p.Prompt)
 	}
 }
 
