@@ -25,7 +25,7 @@ export interface UsagePrompt {
   project: string;
   text: string;
   truncated: boolean;
-  /** Usage after this prompt, until the next one in its session. */
+  /** Usage after this prompt, until the next prompt or command in its session. */
   tokens: Tokens;
   total: number;
   replies: number;
@@ -68,6 +68,12 @@ export const SESSION_CAP = 200;
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 
 export const formatTokens = (n: number): string => compact.format(n);
+
+/** Every loaded prompt, most tokens first: the newest ones plus any older expensive ones. */
+export function promptsByTokens({ topPrompts, recentPrompts }: UsageReport): UsagePrompt[] {
+  const byKey = new Map([...topPrompts, ...recentPrompts].map((p) => [JSON.stringify([p.sessionId, p.time, p.text]), p]));
+  return [...byKey.values()].sort((a, b) => b.total - a.total);
+}
 
 /** Share of a total as a whole percentage; a share too small to round up reads "<1%", not "0%". */
 export function formatShare(part: number, total: number): string {

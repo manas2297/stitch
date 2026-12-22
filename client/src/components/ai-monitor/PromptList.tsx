@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { formatTimes, formatTokens, projectName, type UsagePrompt, type UsageReport } from '@/lib/claudeUsage';
+import { formatTimes, formatTokens, projectName, promptsByTokens, type UsagePrompt, type UsageReport } from '@/lib/claudeUsage';
 import { cn } from '@/lib/utils';
 import { formatCount, formatDate, timeAgo } from './format';
 
@@ -24,7 +24,7 @@ export default function PromptList({ report }: { report: UsageReport }) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<Sort>('newest');
   const [limit, setLimit] = useState(PAGE);
-  const prompts = sort === 'tokens' ? report.topPrompts : report.recentPrompts;
+  const prompts = useMemo(() => (sort === 'tokens' ? promptsByTokens(report) : report.recentPrompts), [report, sort]);
 
   const q = query.trim().toLowerCase();
   const rows = useMemo(
@@ -84,7 +84,7 @@ export default function PromptList({ report }: { report: UsageReport }) {
         <span>
           Showing {visible.length} of {rows.length}
           {report.promptCount > prompts.length &&
-            ` (${sort === 'tokens' ? 'top' : 'latest'} ${prompts.length} of ${report.promptCount} prompts loaded)`}
+            ` (${sort === 'tokens' ? 'heaviest and latest' : 'latest'} ${prompts.length} of ${report.promptCount} prompts loaded)`}
         </span>
         {rows.length > limit && (
           <Button size="sm" variant="ghost" onClick={() => setLimit((l) => l + PAGE)}>
@@ -136,7 +136,7 @@ function PromptRow({ prompt: p, median, showAll }: { prompt: UsagePrompt; median
         )}
       </div>
       <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 text-xs">
-        <span className="text-foreground font-semibold tabular-nums" title="Tokens used after this prompt, until your next one in the session">
+        <span className="text-foreground font-semibold tabular-nums" title="Tokens used after this prompt, until your next prompt or command in the session">
           {formatTokens(p.total)} tokens
         </span>
         <span>

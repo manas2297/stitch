@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { cacheHitRate, fillDays, formatShare, formatTimes, formatTokens, projectName, usageInsights } from './claudeUsage.ts';
-import type { UsageBucket, UsageDay, UsageReport } from './claudeUsage.ts';
+import { cacheHitRate, fillDays, formatShare, formatTimes, formatTokens, projectName, promptsByTokens, usageInsights } from './claudeUsage.ts';
+import type { UsageBucket, UsageDay, UsagePrompt, UsageReport } from './claudeUsage.ts';
 
 const tokens = (o = {}) => ({ input: 0, output: 0, cacheCreation: 0, cacheRead: 0, ...o });
 const bucket = (key: string, total: number, o = {}): UsageBucket => ({
@@ -49,6 +49,14 @@ test('formatShare: small shares are not zero', () => {
 
 test('formatTimes', () => {
   assert.deepEqual([2, 2.54, 70.6].map(formatTimes), ['2×', '2.5×', '71×']);
+});
+
+test('promptsByTokens: old expensive and unused recent prompts, once each', () => {
+  const p = (text: string, total: number): UsagePrompt => ({
+    time: '2026-01-01T00:00:00Z', sessionId: 's', project: '/r', text, truncated: false, tokens: tokens(), total, replies: 1,
+  });
+  const got = promptsByTokens(report({ topPrompts: [p('old', 90), p('both', 50)], recentPrompts: [p('unused', 0), p('both', 50), p('small', 5)] }));
+  assert.deepEqual(got.map((x) => x.text), ['old', 'both', 'small', 'unused']);
 });
 
 test('projectName: last segment, or the key itself', () => {
