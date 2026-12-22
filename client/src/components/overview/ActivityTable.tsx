@@ -7,9 +7,14 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   ExternalLink,
   Filter,
   GitPullRequest,
+  Search,
+  X,
 } from 'lucide-react';
 
 import { AgeBadge } from '@/components/ui/AgeBadge';
@@ -17,10 +22,12 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { filterItems, nextSort, sortItems, type SortKey, type SortState } from '@/lib/activityFilter';
 
 const ROWS_PER_PAGE = 8;
 const ALL = 'all';
@@ -77,6 +84,38 @@ function TitleCell({ item, kind }: { item: any; kind: Kind }) {
   );
 }
 
+function SortHead({
+  label,
+  sortKey,
+  sort,
+  onSort,
+  className,
+}: {
+  label: string;
+  sortKey: SortKey;
+  sort: SortState | null;
+  onSort: (k: SortKey) => void;
+  className?: string;
+}) {
+  const active = sort?.key === sortKey;
+  const Icon = !active ? ArrowUpDown : sort.dir === 'asc' ? ArrowUp : ArrowDown;
+  return (
+    <TableHead
+      className={className}
+      aria-sort={!active ? 'none' : sort.dir === 'asc' ? 'ascending' : 'descending'}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className={`hover:text-foreground inline-flex items-center gap-1 ${active ? 'text-foreground' : ''}`}
+      >
+        {label}
+        <Icon className={`size-3.5 ${active ? '' : 'opacity-50'}`} aria-hidden />
+      </button>
+    </TableHead>
+  );
+}
+
 function Pagination({ page, totalPages, onPrev, onNext }) {
   if (totalPages <= 1) return null;
   return (
@@ -108,15 +147,31 @@ export default function ActivityTable({
   const [kind, setKind] = useState<Kind>('prs');
   const [selectedRepo, setSelectedRepo] = useState(ALL);
   const [page, setPage] = useState(0);
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<SortState | null>(null);
 
-  const filterByRepo = (items: any[]) =>
-    selectedRepo === ALL ? items : items.filter((i) => i.repository?.name?.toLowerCase() === selectedRepo.toLowerCase());
-  const filteredPrs = useMemo(() => filterByRepo(prs), [prs, selectedRepo]);
-  const filteredIssues = useMemo(() => filterByRepo(issues), [issues, selectedRepo]);
+  const filteredPrs = useMemo(() => {
+    const byRepo =
+      selectedRepo === ALL ? prs : prs.filter((i) => i.repository?.name?.toLowerCase() === selectedRepo.toLowerCase());
+    return filterItems(byRepo, query);
+  }, [prs, selectedRepo, query]);
+  const filteredIssues = useMemo(() => {
+    const byRepo =
+      selectedRepo === ALL
+        ? issues
+        : issues.filter((i) => i.repository?.name?.toLowerCase() === selectedRepo.toLowerCase());
+    return filterItems(byRepo, query);
+  }, [issues, selectedRepo, query]);
 
-  const items = kind === 'prs' ? filteredPrs : filteredIssues;
+  const unsorted = kind === 'prs' ? filteredPrs : filteredIssues;
+  const items = useMemo(() => sortItems(unsorted, sort), [unsorted, sort]);
+  const onSort = (k: SortKey) => {
+    setSort((s) => nextSort(s, k));
+    setPage(0);
+  };
   const totalPages = Math.max(1, Math.ceil(items.length / ROWS_PER_PAGE));
-  const start = page * ROWS_PER_PAGE;
+  const safePage = Math.min(page, totalPages - 1);
+  const start = safePage * ROWS_PER_PAGE;
   const end = Math.min(start + ROWS_PER_PAGE, items.length);
   const visible = items.slice(start, end);
   const noun = kind === 'prs' ? 'pull requests' : 'issues';
@@ -143,27 +198,55 @@ export default function ActivityTable({
           </TabsList>
         </Tabs>
 
-        <div className="flex items-center gap-2">
-          <Filter className="text-muted-foreground size-4 shrink-0" />
-          <Select
-            value={selectedRepo}
-            onValueChange={(v) => {
-              setSelectedRepo(v);
-              setPage(0);
-            }}
-          >
-            <SelectTrigger className="w-full sm:w-60" aria-label="Filter by repository">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All Repositories ({repoNames.length})</SelectItem>
-              {repoNames.map((name) => (
-                <SelectItem key={name} value={name}>
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="relative">
+            <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+            <Input
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(0);
+              }}
+              placeholder="Search title, @author, #number"
+              aria-label="Search pull requests and issues"
+              className="w-full pr-8 pl-8 sm:w-64"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setPage(0);
+                }}
+                aria-label="Clear search"
+                className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2"
+              >
+                <X className="size-4" />
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Filter className="text-muted-foreground size-4 shrink-0" />
+            <Select
+              value={selectedRepo}
+              onValueChange={(v) => {
+                setSelectedRepo(v);
+                setPage(0);
+              }}
+            >
+              <SelectTrigger className="w-full sm:w-60" aria-label="Filter by repository">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All Repositories ({repoNames.length})</SelectItem>
+                {repoNames.map((name) => (
+                  <SelectItem key={name} value={name}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </div>
       </div>
 
@@ -178,7 +261,9 @@ export default function ActivityTable({
           icon={CheckCircle2}
           title={kind === 'prs' ? 'No pull requests found' : 'No issues found'}
           description={
-            selectedRepo === ALL
+            query.trim()
+              ? `No ${noun} match "${query.trim()}".`
+              : selectedRepo === ALL
               ? `All clear! No open ${noun} across your repositories.`
               : `No open ${noun} found for repository "${selectedRepo}".`
           }
@@ -190,8 +275,8 @@ export default function ActivityTable({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[40%]">{kind === 'prs' ? 'Pull Request' : 'Issue'}</TableHead>
-                  <TableHead>Repository</TableHead>
+                  <SortHead label={kind === 'prs' ? 'Pull Request' : 'Issue'} sortKey="title" sort={sort} onSort={onSort} className="w-[40%]" />
+                  <SortHead label="Repository" sortKey="repo" sort={sort} onSort={onSort} />
                   {kind === 'prs' ? (
                     <>
                       <TableHead>Author</TableHead>
@@ -200,7 +285,7 @@ export default function ActivityTable({
                   ) : (
                     <TableHead>Labels</TableHead>
                   )}
-                  <TableHead className="text-right">Created</TableHead>
+                  <SortHead label="Created" sortKey="created" sort={sort} onSort={onSort} className="text-right" />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -270,10 +355,10 @@ export default function ActivityTable({
               <strong className="text-foreground">{items.length}</strong> {noun}
             </span>
             <Pagination
-              page={page}
+              page={safePage}
               totalPages={totalPages}
-              onPrev={() => setPage((p) => Math.max(0, p - 1))}
-              onNext={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              onPrev={() => setPage(Math.max(0, safePage - 1))}
+              onNext={() => setPage(Math.min(totalPages - 1, safePage + 1))}
             />
           </div>
         </>
