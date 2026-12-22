@@ -687,3 +687,34 @@ func TestCommandOnlySession(t *testing.T) {
 		t.Fatalf("session list changed: %+v", rep.BySession)
 	}
 }
+
+func titleLine(kind, session, title string) string {
+	return fmt.Sprintf(`{"type":"%s-title","sessionId":%q,"%sTitle":%q}`+"\n", kind, session, kind, title)
+}
+
+func TestSessionTitles(t *testing.T) {
+	root := t.TempDir()
+	say := func(s, text string) string { return userLine(s, "10:00:00", text) + replyLine(s, "10:00:01", s, 5) }
+	write(t, root, "projects/p/custom.jsonl", say("custom", "yes")+titleLine("custom", "custom", "Old")+
+		titleLine("custom", "custom", "New\n name")+titleLine("ai", "custom", "Generated")+titleLine("custom", "custom", ""))
+	write(t, root, "projects/p/ai.jsonl", say("ai", "yes")+titleLine("ai", "ai", "First")+titleLine("ai", "ai", "Generated"))
+	write(t, root, "projects/p/plain.jsonl", say("plain", "first prompt")+titleLine("custom", "plain", " "))
+	write(t, root, "projects/p/command.jsonl", say("command", "<command-name>/x</command-name>")+titleLine("ai", "command", "Named"))
+	// Copies on both sides of the originals in path order; "gone" only survives as a copy.
+	for _, f := range []string{"a-copy", "z-copy"} {
+		write(t, root, "projects/p/"+f+".jsonl", titleLine("custom", "custom", "Stale")+titleLine("custom", "ai", "Stale")+
+			titleLine("custom", "unknown", "No activity")+say("gone", "yes")+titleLine("ai", "gone", "From a copy"))
+	}
+	rep, _ := Analyze(root, time.Time{})
+	want := map[string]string{"custom": "New name", "ai": "Generated", "plain": "first prompt", "command": "Named", "gone": "From a copy"}
+	got := map[string]string{}
+	for _, b := range rep.BySession {
+		got[b.Key] = b.Title
+		if f := flowOf(t, rep, b.Key); f.Title != b.Title {
+			t.Errorf("%s: flow %q, session list %q", b.Key, f.Title, b.Title)
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("got %q", got)
+	}
+}

@@ -159,6 +159,9 @@ type line struct {
 	PRNumber     int    `json:"prNumber"`
 	PRURL        string `json:"prUrl"`
 	PRRepository string `json:"prRepository"`
+	// Set on custom-title and ai-title records.
+	CustomTitle string `json:"customTitle"`
+	AITitle     string `json:"aiTitle"`
 	// Origin says who produced a user record; older transcripts leave it out.
 	Origin struct {
 		Kind string `json:"kind"`
@@ -193,6 +196,8 @@ type aggregator struct {
 	links map[string]map[string]PR
 	// The first link to each URL, over every session.
 	firstLink map[string]prLink
+	// Session titles, from a session's own transcript and from copies of it.
+	ownTitles, copiedTitles map[string]titles
 
 	// Prompts and commands newest first; on equal times prompts come first.
 	steps []*Prompt
@@ -267,6 +272,7 @@ func Analyze(root string, since time.Time) (*Report, error) {
 		project: map[string]*Bucket{}, session: map[string]*Bucket{},
 		prompts: promptSet{at: map[string]int{}}, commands: promptSet{at: map[string]int{}},
 		replyAt: map[string]int{}, links: map[string]map[string]PR{}, firstLink: map[string]prLink{},
+		ownTitles: map[string]titles{}, copiedTitles: map[string]titles{},
 		stepsIn: map[string][]*Prompt{}, unattributed: map[string]int64{},
 	}
 	a.rep.Since = since
@@ -359,10 +365,16 @@ type fileRecords struct {
 	replies  []reply
 	commands []promptRecord
 	links    []prLink
+	titles   map[string]titles // by session
 	// The last command has neither produced output nor been answered yet.
 	commandOpen bool
 	skipped     int
 }
+
+// titles holds the last name the user gave a session and the last one Claude Code generated.
+type titles struct{ custom, ai string }
+
+func (t titles) best() string { return cmp.Or(t.custom, t.ai) }
 
 type prLink struct {
 	session string
@@ -410,7 +422,7 @@ func parseLinks(path string) *fileRecords {
 }
 
 func newFileRecords(path string) *fileRecords {
-	return &fileRecords{session: strings.TrimSuffix(filepath.Base(path), ".jsonl")}
+	return &fileRecords{session: strings.TrimSuffix(filepath.Base(path), ".jsonl"), titles: map[string]titles{}}
 }
 
 // eachLine calls fn for every line of a file and reports whether all of it could be read. A file that
@@ -454,8 +466,15 @@ func (t *fileRecords) handle(b []byte, since time.Time) {
 	if t.cwd == "" {
 		t.cwd = l.Cwd
 	}
-	if l.Type == "pr-link" {
+	switch l.Type {
+	case "pr-link":
 		t.addLink(&l)
+		return
+	case "custom-title", "ai-title":
+		// These have no timestamp. A cleared title is logged as an empty one.
+		id := cmp.Or(l.SessionID, t.session)
+		cur := t.titles[id]
+		t.titles[id] = titles{cmp.Or(sessionTitle(l.CustomTitle), cur.custom), cmp.Or(sessionTitle(l.AITitle), cur.ai)}
 		return
 	}
 	if l.Timestamp.IsZero() {
@@ -533,6 +552,13 @@ func (a *aggregator) mergeLinks(links []prLink) {
 // decides its session, so a copied or resumed transcript cannot move the spend.
 func (a *aggregator) merge(t *fileRecords, project string) {
 	a.rep.Skipped += t.skipped
+	for id, title := range t.titles {
+		if id == t.session {
+			a.ownTitles[id] = title
+		} else if a.copiedTitles[id].best() == "" {
+			a.copiedTitles[id] = title
+		}
+	}
 	for _, r := range t.replies {
 		r.project = project
 		i, seen := a.replyAt[r.key]
@@ -707,16 +733,17 @@ func sorted(m map[string]*Bucket, byKey bool) []Bucket {
 	return out
 }
 
-func sessionTitle(prompt string) string {
-	t := []rune(strings.Join(strings.Fields(prompt), " "))
+// sessionTitle puts text on one line and shortens it.
+func sessionTitle(text string) string {
+	t := []rune(strings.Join(strings.Fields(text), " "))
 	if len(t) > maxTitleChars {
 		t = t[:maxTitleChars]
 	}
 	return string(t)
 }
 
-// labelSessions names each session after its earliest prompt, and gives it the project of its
-// earliest record. It needs every prompt, sorted newest first.
+// labelSessions names each session by its title, or else its earliest prompt, and gives it the project
+// of its earliest record. It needs every prompt, sorted newest first.
 func (a *aggregator) labelSessions() {
 	first := map[string]time.Time{}
 	place := func(session, project string, t time.Time) {
@@ -732,6 +759,14 @@ func (a *aggregator) labelSessions() {
 	for _, r := range a.replies {
 		place(r.session, r.project, r.t)
 	}
+	for id, b := range a.session {
+		b.Title = cmp.Or(a.title(id), b.Title)
+	}
+}
+
+// title is the name a session was given, or empty.
+func (a *aggregator) title(id string) string {
+	return cmp.Or(a.ownTitles[id].best(), a.copiedTitles[id].best())
 }
 
 // attribute credits each reply to the latest prompt or command in its session at or before it.
@@ -850,14 +885,12 @@ func (a *aggregator) buildFlows() {
 
 // flow describes one session from its own steps, oldest first.
 func (a *aggregator) flow(id string, steps []Prompt) Flow {
-	f := Flow{SessionID: id, Project: steps[0].Project, Title: sessionTitle(steps[0].Text),
+	f := Flow{SessionID: id, Project: steps[0].Project, Title: cmp.Or(a.title(id), sessionTitle(steps[0].Text)),
 		UnattributedTokens: a.unattributed[id], PRs: []PR{}}
 	if b := a.session[id]; b != nil {
 		f.Project = b.Project
-		// A session that only holds commands has no title.
-		if b.Title != "" {
-			f.Title = b.Title
-		}
+		// An untitled session that only holds commands keeps its first step as the title.
+		f.Title = cmp.Or(b.Title, f.Title)
 	}
 	omitted := max(0, len(steps)-maxFlowSteps)
 	for i, p := range steps {
