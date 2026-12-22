@@ -26,12 +26,12 @@ import UsageChart from './UsageChart';
 
 const RANGES = [7, 30, 90];
 
-const toItem = (b: UsageBucket, label: BarItem['label'], extra?: BarItem['extra']): BarItem => ({
+const toItem = (b: UsageBucket, label: BarItem['label'], sub?: BarItem['sub']): BarItem => ({
   key: b.key,
   label,
   bytes: b.total,
   files: b.messages,
-  extra,
+  sub,
 });
 
 /** Claude token usage, insights and prompt history, read from local Claude Code transcripts. */
@@ -105,15 +105,18 @@ export default function UsagePanel({ refreshKey }: { refreshKey: number }) {
           <UsageStats report={report} />
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-            <Card className="lg:col-span-3">
-              <CardHeader>
-                <CardTitle>Daily usage</CardTitle>
-                <CardDescription>Total includes cache reads, which repeat on every turn</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <UsageChart days={days} />
-              </CardContent>
-            </Card>
+            <div className="flex min-w-0 flex-col gap-6 lg:col-span-3">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Daily usage</CardTitle>
+                  <CardDescription>Total includes cache reads, which repeat on every turn</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <UsageChart days={days} />
+                </CardContent>
+              </Card>
+              <TokenTypes report={report} />
+            </div>
             <Card className="lg:col-span-2">
               <CardHeader>
                 <CardTitle>Insights</CardTitle>
@@ -134,10 +137,10 @@ export default function UsagePanel({ refreshKey }: { refreshKey: number }) {
           <Card>
             <CardHeader>
               <CardTitle>Prompts</CardTitle>
-              <CardDescription>What you asked Claude, newest first</CardDescription>
+              <CardDescription>What you asked Claude, and the tokens used after each prompt</CardDescription>
             </CardHeader>
             <CardContent>
-              <PromptList prompts={report.recentPrompts} total={report.promptCount} />
+              <PromptList report={report} />
             </CardContent>
           </Card>
         </div>
@@ -184,62 +187,84 @@ function UsageStats({ report }: { report: UsageReport }) {
   );
 }
 
-function UsageBreakdowns({ report }: { report: UsageReport }) {
-  const { totals, total } = report;
+function BreakdownCard({
+  title,
+  description,
+  items,
+  total,
+  unit,
+  className,
+}: {
+  title: string;
+  description: string;
+  items: BarItem[];
+  total: number;
+  unit?: string;
+  className?: string;
+}) {
+  return (
+    <Card className={cn('min-w-0', className)}>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+        <CardDescription>{description}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <BarList total={total} items={items} empty="No token usage in this range." format={formatTokens} unit={unit} />
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Sits under the daily chart, where it fills the height the insights card needs. */
+function TokenTypes({ report: { totals, total } }: { report: UsageReport }) {
   const types: [string, number, string][] = [
     ['Cache read', totals.cacheRead, 'Context reused from earlier turns'],
     ['Cache write', totals.cacheCreation, 'Context saved so later turns can reuse it'],
     ['Output', totals.output, 'What Claude wrote'],
     ['Input', totals.input, 'New input that was not cached'],
   ];
-  const cards: { title: string; description: string; items: BarItem[]; unit?: string }[] = [
-    {
-      title: 'Token types',
-      description: 'What the total is made of',
-      items: types.map(([label, value, hint]) => ({ key: label, label, bytes: value, hint })),
-    },
-    {
-      title: 'By model',
-      description: 'Tokens and replies per model',
-      items: report.byModel.map((b) => toItem(b, b.key)),
-      unit: 'replies',
-    },
-    {
-      title: 'By project',
-      description: 'Top 10, by the folder each session started in',
-      items: report.byProject.slice(0, 10).map((b) => toItem(b, <span title={b.key}>{projectName(b.key)}</span>)),
-      unit: 'replies',
-    },
-    {
-      title: 'Heaviest sessions',
-      description: 'Top 10, named by their first prompt in this range',
-      items: report.bySession.slice(0, 10).map((b) =>
-        toItem(
-          b,
-          <span title={b.title || b.key}>{b.title || b.key.slice(0, 8)}</span>,
-          b.project && (
-            <span className="text-muted-foreground max-w-32 shrink-0 truncate text-xs" title={b.project}>
-              {projectName(b.project)}
-            </span>
-          ),
-        ),
-      ),
-      unit: 'replies',
-    },
-  ];
+  return (
+    <BreakdownCard
+      className="flex-1"
+      title="Token types"
+      description="What the total is made of"
+      total={total}
+      items={types.map(([label, value, hint]) => ({ key: label, label, bytes: value, hint }))}
+    />
+  );
+}
+
+function UsageBreakdowns({ report }: { report: UsageReport }) {
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      {cards.map((c) => (
-        <Card key={c.title} className="min-w-0">
-          <CardHeader>
-            <CardTitle>{c.title}</CardTitle>
-            <CardDescription>{c.description}</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <BarList total={total} items={c.items} empty="No token usage in this range." format={formatTokens} unit={c.unit} />
-          </CardContent>
-        </Card>
-      ))}
+      <BreakdownCard
+        title="By model"
+        description="Tokens and replies per model"
+        total={report.total}
+        unit="replies"
+        items={report.byModel.map((b) => toItem(b, b.key))}
+      />
+      <BreakdownCard
+        title="By project"
+        description="Top 10, by the folder each session started in"
+        total={report.total}
+        unit="replies"
+        items={report.byProject.slice(0, 10).map((b) => toItem(b, <span title={b.key}>{projectName(b.key)}</span>))}
+      />
+      <BreakdownCard
+        className="lg:col-span-2"
+        title="Heaviest sessions"
+        description="Top 10, named by their first prompt in this range"
+        total={report.total}
+        unit="replies"
+        items={report.bySession.slice(0, 10).map((b) =>
+          toItem(
+            b,
+            <span title={b.title || b.key}>{b.title || b.key.slice(0, 8)}</span>,
+            b.project && <span title={b.project}>{projectName(b.project)}</span>,
+          ),
+        )}
+      />
     </div>
   );
 }

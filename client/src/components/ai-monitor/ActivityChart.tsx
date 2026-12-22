@@ -58,27 +58,30 @@ export default function ActivityChart({ days, showSessions }: { days: DayStat[];
         )}
       />
 
-      <table className="sr-only">
-        <caption>Daily activity, last 30 days</caption>
-        <thead>
-          <tr>
-            <th>Date</th>
-            {showSessions && <th>Sessions</th>}
-            <th>Files</th>
-            <th>Bytes</th>
-          </tr>
-        </thead>
-        <tbody>
-          {days.map((d) => (
-            <tr key={d.date}>
-              <td>{d.date}</td>
-              {showSessions && <td>{d.sessionsStarted}</td>}
-              <td>{d.filesCreated}</td>
-              <td>{d.bytesCreated}</td>
+      {/* A table ignores the sr-only height and would stretch the page, so a wrapper carries it. */}
+      <div className="sr-only">
+        <table>
+          <caption>Daily activity, last 30 days</caption>
+          <thead>
+            <tr>
+              <th>Date</th>
+              {showSessions && <th>Sessions</th>}
+              <th>Files</th>
+              <th>Bytes</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {days.map((d) => (
+              <tr key={d.date}>
+                <td>{d.date}</td>
+                {showSessions && <td>{d.sessionsStarted}</td>}
+                <td>{d.filesCreated}</td>
+                <td>{d.bytesCreated}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

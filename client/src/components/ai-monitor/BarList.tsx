@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { formatShare } from '@/lib/claudeUsage';
 import { formatBytes, formatCount } from './format';
 
 export interface BarItem {
@@ -10,6 +11,8 @@ export interface BarItem {
   files?: number;
   hint?: string;
   extra?: ReactNode;
+  /** Second line under the label. */
+  sub?: ReactNode;
 }
 
 /** Ranked horizontal bars sized relative to the largest item, labelled with size and share of total. */
@@ -34,7 +37,6 @@ export default function BarList({
   return (
     <ul className="flex flex-col gap-3">
       {items.map((item) => {
-        const share = total > 0 ? Math.round((item.bytes / total) * 100) : 0;
         const row = (
           <li key={item.key} className="flex flex-col gap-1.5">
             <div className="flex items-baseline justify-between gap-3 text-sm">
@@ -43,10 +45,11 @@ export default function BarList({
                 {item.extra}
               </span>
               <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-                <span className="text-foreground font-semibold">{format(item.bytes)}</span> · {share}%
+                <span className="text-foreground font-semibold">{format(item.bytes)}</span> · {formatShare(item.bytes, total)}
                 {item.files !== undefined && ` · ${formatCount(item.files)} ${unit}`}
               </span>
             </div>
+            {item.sub && <div className="text-muted-foreground -mt-1 truncate text-xs">{item.sub}</div>}
             <div className="bg-muted h-1.5 overflow-hidden rounded-full">
               <div className="bg-primary/80 h-full rounded-full" style={{ width: `${(item.bytes / max) * 100}%` }} />
             </div>

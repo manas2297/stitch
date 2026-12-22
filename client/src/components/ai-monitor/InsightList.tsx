@@ -21,7 +21,7 @@ export default function InsightList({ insights, onAction }: { insights: Insight[
         return (
           <li key={ins.title} className="flex gap-3 py-3 first:pt-0 last:pb-0">
             <Icon className={cn('mt-0.5 size-4 shrink-0', lvl.className)} aria-label={lvl.label} />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               <div className="text-sm font-semibold">{ins.title}</div>
               <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">{ins.detail}</p>
               {ins.action && onAction && (

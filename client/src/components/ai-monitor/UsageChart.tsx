@@ -56,27 +56,30 @@ export default function UsageChart({ days }: { days: UsageDay[] }) {
         )}
       />
 
-      <table className="sr-only">
-        <caption>Daily Claude usage, last {days.length} days</caption>
-        <thead>
-          <tr>
-            <th>Date</th>
-            <th>Total tokens</th>
-            <th>Output tokens</th>
-            <th>Prompts</th>
-          </tr>
-        </thead>
-        <tbody>
-          {days.map((d) => (
-            <tr key={d.date}>
-              <td>{d.date}</td>
-              <td>{d.total}</td>
-              <td>{d.output}</td>
-              <td>{d.prompts}</td>
+      {/* A table ignores the sr-only height and would stretch the page, so a wrapper carries it. */}
+      <div className="sr-only">
+        <table>
+          <caption>Daily Claude usage, last {days.length} days</caption>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Total tokens</th>
+              <th>Output tokens</th>
+              <th>Prompts</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {days.map((d) => (
+              <tr key={d.date}>
+                <td>{d.date}</td>
+                <td>{d.total}</td>
+                <td>{d.output}</td>
+                <td>{d.prompts}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
