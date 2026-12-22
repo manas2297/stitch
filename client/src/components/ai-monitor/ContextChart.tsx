@@ -44,7 +44,6 @@ export default function ContextChart({ flow, threshold }: { flow: SessionFlow; t
       <div>
         <div className="text-lg font-bold tracking-tight">{contextHeadline(flow)}</div>
         <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          {flow.omittedSteps > 0 && (max > 0 || compactions > 0) && <span>In the steps shown:</span>}
           {max > 0 && steps.length > 1 && (
             <span>
               Largest at step {peak.number}: {formatTokens(max)}
@@ -74,7 +73,7 @@ export default function ContextChart({ flow, threshold }: { flow: SessionFlow; t
             onFocus={() => setOpen(true)}
             onBlur={() => setOpen(false)}
             onMouseLeave={() => setOpen(false)}
-            className="focus-visible:ring-ring/50 relative rounded-sm outline-none focus-visible:ring-[3px]"
+            className="focus-visible:ring-ring/50 relative scroll-mb-24 rounded-sm outline-none focus-visible:ring-[3px]"
           >
             {open && (
               <div
