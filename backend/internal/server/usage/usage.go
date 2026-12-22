@@ -92,6 +92,9 @@ type PR struct {
 	// 1-based step of the session during which it was first linked, counting omitted steps; 0 is
 	// before the first step.
 	Step int `json:"step"`
+	// Another session linked it first. Claude Code also links a PR whose URL shows up in the output
+	// of a command that merely mentions "gh pr create", so this session did not open it.
+	OpenedElsewhere bool `json:"openedElsewhere"`
 }
 
 // Flow is one session as an ordered chain of prompts and commands.
@@ -135,7 +138,7 @@ type Report struct {
 	HeavyTokens  int64 `json:"heavyPromptTokens"`
 
 	Flows []Flow `json:"sessionFlows"`
-	// Sessions with a heavy step, before the maxFlows cap, and how many of those have a PR.
+	// Sessions with a heavy step, before the maxFlows cap, and how many of those opened a PR.
 	HeavySessions   int `json:"heavySessionCount"`
 	HeavySessionPRs int `json:"heavySessionPRCount"`
 }
@@ -188,6 +191,8 @@ type aggregator struct {
 	replyAt map[string]int
 	// Pull requests by session and URL.
 	links map[string]map[string]PR
+	// The first link to each URL, over every session.
+	firstLink map[string]prLink
 
 	// Prompts and commands newest first; on equal times prompts come first.
 	steps []*Prompt
@@ -261,7 +266,7 @@ func Analyze(root string, since time.Time) (*Report, error) {
 		day: map[string]*Bucket{}, model: map[string]*Bucket{},
 		project: map[string]*Bucket{}, session: map[string]*Bucket{},
 		prompts: promptSet{at: map[string]int{}}, commands: promptSet{at: map[string]int{}},
-		replyAt: map[string]int{}, links: map[string]map[string]PR{},
+		replyAt: map[string]int{}, links: map[string]map[string]PR{}, firstLink: map[string]prLink{},
 		stepsIn: map[string][]*Prompt{}, unattributed: map[string]int64{},
 	}
 	a.rep.Since = since
@@ -276,15 +281,15 @@ func Analyze(root string, since time.Time) (*Report, error) {
 		a.rep.Exists = true
 	}
 	var paths []string
+	old := map[string]bool{}
 	for _, f := range files {
 		fi, err := os.Lstat(f)
 		if err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
-		// A file not modified since the cutoff cannot hold newer records.
-		if !since.IsZero() && fi.ModTime().Before(since) {
-			continue
-		}
+		// A file not modified since the cutoff cannot hold newer records. Its links still count, or the
+		// session that opened a PR would depend on the window.
+		old[f] = !since.IsZero() && fi.ModTime().Before(since)
 		paths = append(paths, f)
 	}
 	// Decoding dominates the cost, so files are parsed in parallel, then merged in path order to keep
@@ -295,7 +300,11 @@ func Analyze(root string, since time.Time) (*Report, error) {
 	for range min(len(paths), runtime.GOMAXPROCS(0)) {
 		wg.Go(func() {
 			for i := range next {
-				parsed[i] = parseFile(paths[i], since)
+				if old[paths[i]] {
+					parsed[i] = parseLinks(paths[i])
+				} else {
+					parsed[i] = parseFile(paths[i], since)
+				}
 			}
 		})
 	}
@@ -306,10 +315,15 @@ func Analyze(root string, since time.Time) (*Report, error) {
 	wg.Wait()
 	byPath := make(map[string]*fileRecords, len(paths))
 	for i, p := range paths {
-		byPath[p] = parsed[i]
+		if !old[p] {
+			byPath[p] = parsed[i]
+		}
 	}
 	for i, t := range parsed {
-		a.merge(t, projectOf(paths[i], t, byPath, since))
+		a.mergeLinks(t.links)
+		if !old[paths[i]] {
+			a.merge(t, projectOf(paths[i], t, byPath, since))
+		}
 	}
 	return a.finish(), nil
 }
@@ -376,24 +390,55 @@ func isWebURL(s string) bool {
 }
 
 func parseFile(path string, since time.Time) *fileRecords {
-	t := &fileRecords{session: strings.TrimSuffix(filepath.Base(path), ".jsonl")}
+	t := newFileRecords(path)
+	if !eachLine(path, func(b []byte) { t.handle(b, since) }) {
+		t.skipped++
+	}
+	return t
+}
+
+// parseLinks reads only the pull request links of a file, which is much cheaper than decoding it.
+func parseLinks(path string) *fileRecords {
+	t := newFileRecords(path)
+	eachLine(path, func(b []byte) {
+		var l line
+		if bytes.Contains(b, []byte(`"pr-link"`)) && json.Unmarshal(b, &l) == nil && l.Type == "pr-link" {
+			t.addLink(&l)
+		}
+	})
+	return t
+}
+
+func newFileRecords(path string) *fileRecords {
+	return &fileRecords{session: strings.TrimSuffix(filepath.Base(path), ".jsonl")}
+}
+
+// eachLine calls fn for every line of a file and reports whether all of it could be read. A file that
+// is missing or cannot be opened has no lines.
+func eachLine(path string, fn func([]byte)) bool {
 	f, err := os.Open(path)
 	if err != nil {
-		return t
+		return true
 	}
 	defer f.Close()
 	r := bufio.NewReaderSize(f, 1<<20)
 	for {
 		b, err := r.ReadBytes('\n')
 		if len(b) > 0 {
-			t.handle(b, since)
+			fn(b)
 		}
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				t.skipped++
-			}
-			return t
+			return errors.Is(err, io.EOF)
 		}
+	}
+}
+
+// addLink keeps a pull request link, whatever its age: links are logged again and again, so the first
+// one can be older than the window.
+func (t *fileRecords) addLink(l *line) {
+	if !l.Timestamp.IsZero() && isWebURL(l.PRURL) {
+		t.links = append(t.links, prLink{cmp.Or(l.SessionID, t.session),
+			PR{Number: l.PRNumber, URL: l.PRURL, Repository: l.PRRepository, Time: l.Timestamp}})
 	}
 }
 
@@ -409,20 +454,14 @@ func (t *fileRecords) handle(b []byte, since time.Time) {
 	if t.cwd == "" {
 		t.cwd = l.Cwd
 	}
+	if l.Type == "pr-link" {
+		t.addLink(&l)
+		return
+	}
 	if l.Timestamp.IsZero() {
 		return
 	}
-	session := l.SessionID
-	if session == "" {
-		session = t.session
-	}
-	// Links are logged again and again, so the first one can be older than the window.
-	if l.Type == "pr-link" {
-		if isWebURL(l.PRURL) {
-			t.links = append(t.links, prLink{session, PR{Number: l.PRNumber, URL: l.PRURL, Repository: l.PRRepository, Time: l.Timestamp}})
-		}
-		return
-	}
+	session := cmp.Or(l.SessionID, t.session)
 	if !since.IsZero() && l.Timestamp.Before(since) {
 		return
 	}
@@ -472,11 +511,10 @@ func (t *fileRecords) dropOpenCommand() {
 	}
 }
 
-// merge adds a transcript, dropping records already seen. The earliest copy of a prompt or reply
-// decides its session, so a copied or resumed transcript cannot move the spend.
-func (a *aggregator) merge(t *fileRecords, project string) {
-	a.rep.Skipped += t.skipped
-	for _, l := range t.links {
+// mergeLinks keeps the first link to each pull request, per session and overall. On equal times the
+// first file wins, as for prompts.
+func (a *aggregator) mergeLinks(links []prLink) {
+	for _, l := range links {
 		prs := a.links[l.session]
 		if prs == nil {
 			prs = map[string]PR{}
@@ -485,7 +523,16 @@ func (a *aggregator) merge(t *fileRecords, project string) {
 		if cur, seen := prs[l.URL]; !seen || l.Time.Before(cur.Time) {
 			prs[l.URL] = l.PR
 		}
+		if cur, seen := a.firstLink[l.URL]; !seen || l.Time.Before(cur.Time) {
+			a.firstLink[l.URL] = l
+		}
 	}
+}
+
+// merge adds a transcript, dropping records already seen. The earliest copy of a prompt or reply
+// decides its session, so a copied or resumed transcript cannot move the spend.
+func (a *aggregator) merge(t *fileRecords, project string) {
+	a.rep.Skipped += t.skipped
 	for _, r := range t.replies {
 		r.project = project
 		i, seen := a.replyAt[r.key]
@@ -785,7 +832,7 @@ func (a *aggregator) buildFlows() {
 		flows = append(flows, f)
 		if f.HeavySteps > 0 {
 			heavy = append(heavy, f)
-			if len(f.PRs) > 0 {
+			if slices.ContainsFunc(f.PRs, func(pr PR) bool { return !pr.OpenedElsewhere }) {
 				a.rep.HeavySessionPRs++
 			}
 		}
@@ -830,6 +877,8 @@ func (a *aggregator) flow(id string, steps []Prompt) Flow {
 	}
 	for _, pr := range a.links[id] {
 		pr.Step = sort.Search(len(steps), func(i int) bool { return steps[i].Time.After(pr.Time) })
+		// A PR is opened once, so the first session to link it is taken to have opened it.
+		pr.OpenedElsewhere = a.firstLink[pr.URL].session != id
 		f.PRs = append(f.PRs, pr)
 	}
 	slices.SortFunc(f.PRs, func(x, y PR) int { return cmp.Or(x.Time.Compare(y.Time), cmp.Compare(x.URL, y.URL)) })

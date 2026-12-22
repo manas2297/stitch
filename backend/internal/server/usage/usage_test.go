@@ -566,6 +566,56 @@ func TestFlowPullRequests(t *testing.T) {
 	}
 }
 
+func TestPullRequestBelongsToTheFirstSessionThatLinkedIt(t *testing.T) {
+	const url, own = "https://github.com/o/r/pull/7", "https://github.com/o/r/pull/8"
+	root := t.TempDir()
+	// "a" sorts first but links the PR last; its own PR is not affected.
+	write(t, root, "projects/p/a.jsonl", userLine("a", "10:00:00", "look")+prLine("a", "2026-12-20T10:00:05Z", url)+
+		userLine("a", "10:01:00", "open")+prLine("a", "2026-12-20T10:01:05Z", own))
+	write(t, root, "projects/p/reader.jsonl", userLine("reader", "10:00:00", "look")+prLine("reader", "2026-12-20T10:00:06Z", url))
+	// The opener's file is older than the window, and its unreadable line is not reported.
+	write(t, root, "projects/p/z.jsonl", "not json\n"+strings.ReplaceAll(userLine("z", "10:00:00", "make"), "12-20", "11-01")+
+		prLine("z", "2026-11-01T10:00:05Z", url))
+	past := time.Date(2026, 11, 1, 11, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(root, "projects/p/z.jsonl"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	for _, since := range []time.Time{{}, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)} {
+		rep, _ := Analyze(root, since)
+		a, reader := flowOf(t, rep, "a").PRs, flowOf(t, rep, "reader").PRs
+		if len(a) != 2 || !a[0].OpenedElsewhere || a[0].Step != 1 || a[1].OpenedElsewhere {
+			t.Errorf("since %v: a %+v", since, a)
+		}
+		if len(reader) != 1 || !reader[0].OpenedElsewhere {
+			t.Errorf("since %v: reader %+v", since, reader)
+		}
+		if since.IsZero() {
+			if z := flowOf(t, rep, "z").PRs; len(z) != 1 || z[0].OpenedElsewhere {
+				t.Errorf("opener %+v", z)
+			}
+		} else if rep.Prompts != 3 || rep.Skipped != 0 || len(rep.BySession) != 2 {
+			t.Errorf("the old file leaked into the report: %+v", rep)
+		}
+	}
+}
+
+func TestOnlyOpenedPullRequestsCountForHeavySessions(t *testing.T) {
+	root := t.TempDir()
+	var b strings.Builder
+	for i := range 20 {
+		b.WriteString(userLine("light", clock(i), "p") + replyLine("light", clock(i), fmt.Sprint("l", i), 10))
+	}
+	write(t, root, "projects/p/light.jsonl", b.String())
+	for i, s := range []string{"opener", "reader"} {
+		write(t, root, "projects/p/"+s+".jsonl", userLine(s, "10:00:00", "big")+replyLine(s, "10:00:01", s, 500)+
+			prLine(s, "2026-12-20T"+clock(10+i)+"Z", "https://x.test/1"))
+	}
+	rep, _ := Analyze(root, time.Time{})
+	if rep.HeavySessions != 2 || rep.HeavySessionPRs != 1 {
+		t.Fatalf("%d heavy sessions, %d with a PR", rep.HeavySessions, rep.HeavySessionPRs)
+	}
+}
+
 func TestFlowStepCap(t *testing.T) {
 	root := t.TempDir()
 	var b strings.Builder
@@ -600,7 +650,7 @@ func TestFlowSessions(t *testing.T) {
 		s := fmt.Sprintf("s%02d", i)
 		body := userLine(s, "10:00:00", "big") + replyLine(s, "10:00:01", s, 50+i)
 		if i < 2 {
-			body += prLine(s, "2026-12-20T10:00:02Z", "https://x.test/1")
+			body += prLine(s, "2026-12-20T10:00:02Z", "https://x.test/"+s)
 		}
 		write(t, root, "projects/p/"+s+".jsonl", body)
 	}
