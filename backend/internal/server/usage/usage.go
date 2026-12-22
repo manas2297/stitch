@@ -56,11 +56,14 @@ type Prompt struct {
 	Project   string    `json:"project"`
 	Text      string    `json:"text"`
 	Truncated bool      `json:"truncated"`
-	// Usage after this prompt, until the next one in its session.
+	// Usage after this prompt, until the next prompt or command in its session.
 	Tokens  Tokens `json:"tokens"`
 	Total   int64  `json:"total"`
 	Replies int    `json:"replies"`
 	Level   string `json:"level,omitempty"` // "heavy", "veryHeavy" or empty
+
+	// Every session holding a copy of this prompt: replies in any of them can belong to it.
+	sessions []string
 }
 
 type Bucket struct {
@@ -98,6 +101,7 @@ type Report struct {
 
 type line struct {
 	Type      string    `json:"type"`
+	Subtype   string    `json:"subtype"`
 	UUID      string    `json:"uuid"`
 	Timestamp time.Time `json:"timestamp"`
 	SessionID string    `json:"sessionId"`
@@ -137,6 +141,8 @@ type aggregator struct {
 	// Position in replies by message and request id. A streamed assistant reply is logged several
 	// times with the same ids and growing usage, and counts once.
 	replyAt map[string]int
+	// Times of commands that started a turn, by session.
+	commands map[string][]time.Time
 }
 
 type reply struct {
@@ -178,7 +184,7 @@ func Analyze(root string, since time.Time) (*Report, error) {
 	a := &aggregator{
 		day: map[string]*Bucket{}, model: map[string]*Bucket{},
 		project: map[string]*Bucket{}, session: map[string]*Bucket{},
-		promptAt: map[string]int{}, replyAt: map[string]int{},
+		promptAt: map[string]int{}, replyAt: map[string]int{}, commands: map[string][]time.Time{},
 	}
 	a.rep.Since = since
 	files, err := filepath.Glob(filepath.Join(root, "projects", "*", "*.jsonl"))
@@ -220,21 +226,54 @@ func Analyze(root string, since time.Time) (*Report, error) {
 	}
 	close(next)
 	wg.Wait()
-	for _, t := range parsed {
-		a.merge(t)
+	byPath := make(map[string]*fileRecords, len(paths))
+	for i, p := range paths {
+		byPath[p] = parsed[i]
+	}
+	for i, t := range parsed {
+		a.merge(t, projectOf(paths[i], t, byPath, since))
 	}
 	return a.finish(), nil
 }
 
-// fileRecords is what one file contributes, before records repeated across files are dropped. cwd is
-// the first working directory it records, so a session that later moves into a subfolder still counts
-// as one project.
-type fileRecords struct {
-	session, fallbackProject, cwd string
+// projectOf is the first working directory a transcript records, so a session that later moves into a
+// subfolder still counts as one project. A subagent belongs to its parent session's project.
+func projectOf(path string, t *fileRecords, byPath map[string]*fileRecords, since time.Time) string {
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) == "subagents" {
+		parentPath := filepath.Dir(dir) + ".jsonl"
+		parent, ok := byPath[parentPath]
+		if !ok {
+			// Too old for the window, or gone; a missing file has no cwd.
+			parent = parseFile(parentPath, since)
+			byPath[parentPath] = parent
+		}
+		if parent.cwd != "" {
+			return parent.cwd
+		}
+		dir = filepath.Dir(filepath.Dir(dir))
+	}
+	if t.cwd != "" {
+		return t.cwd
+	}
+	return filepath.Base(dir)
+}
 
-	prompts []promptRecord
-	replies []reply
-	skipped int
+// fileRecords is what one file contributes, before records repeated across files are dropped.
+type fileRecords struct {
+	session, cwd string
+
+	prompts  []promptRecord
+	replies  []reply
+	commands []command
+	// The last command has neither produced output nor been answered yet.
+	commandOpen bool
+	skipped     int
+}
+
+type command struct {
+	session string
+	t       time.Time
 }
 
 type promptRecord struct {
@@ -243,10 +282,7 @@ type promptRecord struct {
 }
 
 func parseFile(path string, since time.Time) *fileRecords {
-	t := &fileRecords{
-		session:         strings.TrimSuffix(filepath.Base(path), ".jsonl"),
-		fallbackProject: filepath.Base(filepath.Dir(path)),
-	}
+	t := &fileRecords{session: strings.TrimSuffix(filepath.Base(path), ".jsonl")}
 	f, err := os.Open(path)
 	if err != nil {
 		return t
@@ -286,11 +322,11 @@ func (t *fileRecords) handle(b []byte, since time.Time) {
 	if session == "" {
 		session = t.session
 	}
-	project := t.cwd
-	if project == "" {
-		project = t.fallbackProject
-	}
 	switch l.Type {
+	case "system":
+		if l.Subtype == "local_command" {
+			t.dropOpenCommand()
+		}
 	case "assistant":
 		u := l.Message.Usage
 		if u == nil || l.Message.Model == "<synthetic>" {
@@ -300,17 +336,26 @@ func (t *fileRecords) handle(b []byte, since time.Time) {
 		if l.Message.ID == "" && l.RequestID == "" {
 			key = session + "|" + l.Timestamp.String()
 		}
-		t.replies = append(t.replies, reply{key, l.Timestamp, session, project, l.Message.Model,
-			Tokens{u.In, u.Out, u.Create, u.Read}})
+		t.commandOpen = false
+		t.replies = append(t.replies, reply{key: key, t: l.Timestamp, session: session, model: l.Message.Model,
+			tok: Tokens{u.In, u.Out, u.Create, u.Read}})
 	case "user":
 		if l.IsMeta || l.IsSidechain || l.IsCompactSummary || (l.Origin.Kind != "" && l.Origin.Kind != "human") {
 			return
 		}
-		text, ok := promptText(l.Message.Content)
-		if !ok {
+		text, kind := promptText(l.Message.Content)
+		switch kind {
+		case commandText:
+			t.commands = append(t.commands, command{session, l.Timestamp})
+			t.commandOpen = true
+			return
+		case localOutput:
+			t.dropOpenCommand()
+			return
+		case notTyped:
 			return
 		}
-		p := Prompt{Time: l.Timestamp, SessionID: session, Project: project, Text: text}
+		p := Prompt{Time: l.Timestamp, SessionID: session, Text: text, sessions: []string{session}}
 		if utf8.RuneCountInString(text) > maxPromptChars {
 			p.Text = string([]rune(text)[:maxPromptChars])
 			p.Truncated = true
@@ -319,11 +364,24 @@ func (t *fileRecords) handle(b []byte, since time.Time) {
 	}
 }
 
+// dropOpenCommand forgets a command that only ran locally, like /model: it printed output before any
+// reply, so it started no turn.
+func (t *fileRecords) dropOpenCommand() {
+	if t.commandOpen {
+		t.commands = t.commands[:len(t.commands)-1]
+		t.commandOpen = false
+	}
+}
+
 // merge adds a transcript, dropping records already seen. The earliest copy of a prompt or reply
 // decides its session, so a copied or resumed transcript cannot move the spend.
-func (a *aggregator) merge(t *fileRecords) {
+func (a *aggregator) merge(t *fileRecords, project string) {
 	a.rep.Skipped += t.skipped
+	for _, c := range t.commands {
+		a.commands[c.session] = append(a.commands[c.session], c.t)
+	}
 	for _, r := range t.replies {
+		r.project = project
 		i, seen := a.replyAt[r.key]
 		if !seen {
 			a.replyAt[r.key] = len(a.replies)
@@ -339,10 +397,16 @@ func (a *aggregator) merge(t *fileRecords) {
 		}
 	}
 	for _, p := range t.prompts {
+		p.Project = project
 		if i, seen := a.promptAt[p.uuid]; seen && p.uuid != "" {
+			sessions := a.prompts[i].sessions
+			if !slices.Contains(sessions, p.SessionID) {
+				sessions = append(sessions, p.SessionID)
+			}
 			if p.Time.Before(a.prompts[i].Time) {
 				a.prompts[i] = p.Prompt
 			}
+			a.prompts[i].sessions = sessions
 			continue
 		}
 		a.promptAt[p.uuid] = len(a.prompts)
@@ -356,63 +420,93 @@ var injectedTags = []string{"system-reminder", "user-prompt-submit-hook", "ide_o
 	"task-notification", "wake", "side-sessions-event", "command-name", "command-message", "command-args",
 	"local-command-caveat", "local-command-stdout", "local-command-stderr", "bash-input", "bash-stdout", "bash-stderr"}
 
-// typedText strips the injected elements at the start of a text block and returns what follows. An
-// unclosed or unknown tag is left alone: the user may be writing about markup.
-func typedText(s string) string {
+// textKind says what a user record holds.
+type textKind int
+
+const (
+	notTyped    textKind = iota // tool results, notifications, context
+	typedPrompt                 // text a human wrote
+	commandText                 // a slash or shell command; it starts a turn unless it only runs locally
+	localOutput                 // what a local command printed
+)
+
+func kindOfTag(tag string) textKind {
+	switch tag {
+	case "command-name", "command-message", "bash-input":
+		return commandText
+	case "local-command-stdout", "local-command-stderr":
+		return localOutput
+	}
+	return notTyped
+}
+
+// typedText strips the injected elements at the start of a text block and returns what follows, with
+// the kind of the most telling element removed. An unclosed or unknown tag is left alone: the user may
+// be writing about markup.
+func typedText(s string) (string, textKind) {
+	kind := notTyped
 	for {
 		s = strings.TrimSpace(s)
-		rest, ok := cutInjected(s)
+		rest, tag, ok := cutInjected(s)
 		if !ok {
 			break
 		}
 		s = rest
+		if kind == notTyped {
+			kind = kindOfTag(tag)
+		}
 	}
-	if strings.HasPrefix(s, "[Request interrupted") {
-		return ""
+	if s == "" || strings.HasPrefix(s, "[Request interrupted") {
+		return "", kind
 	}
-	return s
+	return s, typedPrompt
 }
 
-func cutInjected(s string) (rest string, ok bool) {
+func cutInjected(s string) (rest, tag string, ok bool) {
 	if !strings.HasPrefix(s, "<") {
-		return "", false
+		return "", "", false
 	}
-	for _, tag := range injectedTags {
+	for _, tag = range injectedTags {
 		after, found := strings.CutPrefix(s[1:], tag)
 		if !found || after == "" || !strings.ContainsRune("> \t\n", rune(after[0])) {
 			continue
 		}
 		_, rest, ok = strings.Cut(after, "</"+tag+">")
-		return rest, ok
+		return rest, tag, ok
 	}
-	return "", false
+	return "", "", false
 }
 
-// promptText returns the text a human typed. Tool results and injected text are not prompts.
-func promptText(raw json.RawMessage) (string, bool) {
+// promptText returns the text a human typed, or what the record holds instead.
+func promptText(raw json.RawMessage) (string, textKind) {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		s = typedText(s)
-		return s, s != ""
+		return typedText(s)
 	}
 	var blocks []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
 	if json.Unmarshal(raw, &blocks) != nil {
-		return "", false
+		return "", notTyped
 	}
 	var parts []string
+	kind := notTyped
 	for _, b := range blocks {
 		if b.Type != "text" {
 			continue
 		}
-		if t := typedText(b.Text); t != "" {
+		t, k := typedText(b.Text)
+		if k == typedPrompt {
 			parts = append(parts, t)
+		} else if kind == notTyped {
+			kind = k
 		}
 	}
-	s = strings.Join(parts, "\n")
-	return s, s != ""
+	if len(parts) > 0 {
+		return strings.Join(parts, "\n"), typedPrompt
+	}
+	return "", kind
 }
 
 func sorted(m map[string]*Bucket, byKey bool) []Bucket {
@@ -458,17 +552,29 @@ func (a *aggregator) labelSessions() {
 }
 
 // attribute credits each reply to the latest prompt in its session at or before it. Replies with no
-// earlier prompt in the window stay out. Prompts must be sorted newest first.
+// earlier prompt in the window, or that follow a later command, stay out. Prompts must be sorted
+// newest first.
 func (a *aggregator) attribute() {
 	bySession := map[string][]*Prompt{}
 	for i := range a.prompts {
 		p := &a.prompts[i]
-		bySession[p.SessionID] = append(bySession[p.SessionID], p)
+		for _, s := range p.sessions {
+			bySession[s] = append(bySession[s], p)
+		}
+	}
+	for _, c := range a.commands {
+		slices.SortFunc(c, time.Time.Compare)
+	}
+	// followsCommand reports whether a command came after the prompt and at or before the reply.
+	followsCommand := func(session string, prompt, reply time.Time) bool {
+		c := a.commands[session]
+		i := sort.Search(len(c), func(i int) bool { return c[i].After(reply) })
+		return i > 0 && c[i-1].After(prompt)
 	}
 	for _, r := range a.replies {
 		ps := bySession[r.session]
 		i := sort.Search(len(ps), func(i int) bool { return !ps[i].Time.After(r.t) })
-		if i < len(ps) {
+		if i < len(ps) && !followsCommand(r.session, ps[i].Time, r.t) {
 			ps[i].Tokens.add(r.tok)
 			ps[i].Replies++
 		}

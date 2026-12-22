@@ -178,8 +178,8 @@ func TestInjectedText(t *testing.T) {
 		{"unclosed known tag", `"<task-notification> shows up as a prompt"`, "<task-notification> shows up as a prompt"},
 		{"longer tag name", `"<wakeup>x</wakeup>"`, "<wakeup>x</wakeup>"},
 	} {
-		if got, ok := promptText(json.RawMessage(c.content)); got != c.want || ok != (c.want != "") {
-			t.Errorf("%s: got %q, %v", c.name, got, ok)
+		if got, kind := promptText(json.RawMessage(c.content)); got != c.want || (kind == typedPrompt) != (c.want != "") {
+			t.Errorf("%s: got %q, %v", c.name, got, kind)
 		}
 	}
 }
@@ -331,5 +331,71 @@ func TestHeavyPromptOlderThanTheRecentList(t *testing.T) {
 	}
 	if rep.HeavyPrompts != 1 || rep.HeavyTokens != 500 {
 		t.Fatalf("%d, %d", rep.HeavyPrompts, rep.HeavyTokens)
+	}
+}
+
+func TestCommandsEndAPromptsUsage(t *testing.T) {
+	const slash = "<command-message>x</command-message>\n<command-name>/x</command-name>"
+	const local = "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"
+	const printed = "<local-command-stdout>ok</local-command-stdout>"
+	system := `{"type":"system","subtype":"local_command","timestamp":"2026-12-20T10:01:01Z","sessionId":"s"}` + "\n"
+	toolResult := `{"type":"user","timestamp":"2026-12-20T10:01:00Z","sessionId":"s","message":{"content":[{"type":"tool_result","content":"<command-name>/x</command-name>"}]}}` + "\n"
+	for _, c := range []struct {
+		name, between string
+		want          int64
+	}{
+		{"slash command", userLine("s", "10:01:00", slash), 10},
+		{"shell command", userLine("s", "10:01:00", "<bash-input>ls</bash-input><bash-stdout>a</bash-stdout>"), 10},
+		{"local command", userLine("s", "10:01:00", local) + userLine("s", "10:01:01", printed), 510},
+		{"local command, output as a system record", userLine("s", "10:01:00", local) + system, 510},
+		{"command name inside a tool result", toolResult, 510},
+		{"command in another session", userLine("other", "10:01:00", slash), 510},
+	} {
+		root := t.TempDir()
+		write(t, root, "projects/p/s.jsonl", userLine("s", "10:00:00", "one")+replyLine("s", "10:00:01", "r1", 10)+
+			c.between+replyLine("s", "10:02:00", "r2", 500)+userLine("s", "10:03:00", "two")+replyLine("s", "10:03:01", "r3", 7))
+		rep, _ := Analyze(root, time.Time{})
+		if rep.Prompts != 2 || rep.Total != 517 || rep.Recent[1].Total != c.want || rep.Recent[0].Total != 7 {
+			t.Errorf("%s: %d prompts, total %d, %+v", c.name, rep.Prompts, rep.Total, rep.Recent)
+		}
+	}
+}
+
+func TestForkedSessionKeepsUsageOnItsPrompt(t *testing.T) {
+	root := t.TempDir()
+	prompt := func(s string) string {
+		return `{"type":"user","uuid":"u1","timestamp":"2026-12-20T10:00:00Z","sessionId":"` + s + `","message":{"content":"one"}}` + "\n"
+	}
+	write(t, root, "projects/p/a.jsonl", prompt("a")+replyLine("a", "10:00:01", "r1", 1))
+	write(t, root, "projects/p/b.jsonl", prompt("b")+replyLine("b", "10:00:01", "r1", 1)+replyLine("b", "10:00:02", "r2", 700))
+	rep, _ := Analyze(root, time.Time{})
+	if rep.Prompts != 1 || rep.Recent[0].Total != 701 {
+		t.Fatalf("%+v", rep.Recent)
+	}
+}
+
+func TestSubagentBelongsToItsParentsProject(t *testing.T) {
+	since := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	const agent = `{"type":"assistant","timestamp":"2026-12-20T10:00:00Z","sessionId":"s","cwd":"/r/a/sub","requestId":"r","message":{"id":"m","model":"x","usage":{"output_tokens":7}}}`
+	const parent = `{"type":"user","timestamp":"2026-11-01T10:00:00Z","sessionId":"s","cwd":"/r/a","message":{"content":"old"}}`
+	for _, c := range []struct {
+		name, want         string
+		hasParent, expired bool
+	}{{"parent in window", "/r/a", true, false}, {"parent not modified since", "/r/a", true, true}, {"no parent", "/r/a/sub", false, false}} {
+		root := t.TempDir()
+		write(t, root, "projects/p/s/subagents/agent-1.jsonl", agent)
+		if c.hasParent {
+			write(t, root, "projects/p/s.jsonl", parent)
+		}
+		if c.expired {
+			old := since.AddDate(0, -1, 0)
+			if err := os.Chtimes(filepath.Join(root, "projects/p/s.jsonl"), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rep, _ := Analyze(root, since)
+		if len(rep.ByProject) != 1 || rep.ByProject[0].Key != c.want {
+			t.Errorf("%s: %+v", c.name, rep.ByProject)
+		}
 	}
 }
