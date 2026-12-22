@@ -13,7 +13,9 @@ import (
 const (
 	visibilityTTL = 10 * time.Minute
 	// visibilityFailTTL is how long a failed lookup suppresses retries (gh offline, unauthenticated, timeout).
-	visibilityFailTTL     = time.Minute
+	visibilityFailTTL = time.Minute
+	// visibilityNotFoundTTL is the negative TTL for a definitive 404 (deleted, no access, not on github.com).
+	visibilityNotFoundTTL = time.Hour
 	visibilityListTimeout = 30 * time.Second
 	visibilitySlugTimeout = 10 * time.Second
 	// visibilityWait is how long a request waits for an in-flight refresh before serving what it has.
@@ -26,14 +28,17 @@ const (
 var slugPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 type visibilityEntry struct {
-	known   bool // false = lookup failed (negative cache)
-	private bool
-	at      time.Time
+	known    bool // false = lookup failed (negative cache)
+	private  bool
+	notFound bool // definitive 404, cached longer than transient failures
+	at       time.Time
 }
 
+// ownerEntry is one `gh repo list <owner>` result. repos is kept (stale) when a later listing fails.
 type ownerEntry struct {
-	at time.Time
-	ok bool
+	at    time.Time
+	ok    bool
+	repos map[string]bool
 }
 
 // visibilityCache resolves public/private for GitHub repos without blocking requests on gh: Resolve serves
@@ -119,7 +124,9 @@ func (c *visibilityCache) ownerFresh(owner string) bool {
 
 func (c *visibilityCache) slugFresh(e visibilityEntry) bool {
 	ttl := visibilityTTL
-	if !e.known {
+	if e.notFound {
+		ttl = visibilityNotFoundTTL
+	} else if !e.known {
 		ttl = visibilityFailTTL
 	}
 	return c.now().Sub(e.at) < ttl
@@ -129,6 +136,11 @@ func (c *visibilityCache) slugFresh(e visibilityEntry) bool {
 func (c *visibilityCache) lookup(slug string) (priv, known, fresh bool) {
 	if p, ok := c.list[slug]; ok {
 		return p, true, true
+	}
+	if oe, ok := c.owners[strings.SplitN(slug, "/", 2)[0]]; ok {
+		if p, ok := oe.repos[slug]; ok {
+			return p, true, c.ownerFresh(strings.SplitN(slug, "/", 2)[0])
+		}
 	}
 	e, ok := c.slugs[slug]
 	if !ok {
@@ -148,9 +160,10 @@ func (c *visibilityCache) Resolve(slugs []string) map[string]bool {
 	}
 	c.mu.Lock()
 	need := !c.listFresh()
+	missing := false // some requested slug has no fresh data, so waiting for a refresh may help
 	for _, s := range valid {
 		if _, _, fresh := c.lookup(s); !fresh {
-			need = true
+			need, missing = true, true
 			break
 		}
 	}
@@ -158,14 +171,19 @@ func (c *visibilityCache) Resolve(slugs []string) map[string]bool {
 		c.inflight = make(chan struct{})
 		go c.refresh(valid, c.inflight)
 	}
-	wait := c.inflight
+	var wait chan struct{}
+	if missing {
+		wait = c.inflight
+	}
 	c.mu.Unlock()
 
 	if wait != nil {
+		timer := time.NewTimer(c.wait)
 		select {
 		case <-wait:
-		case <-time.After(c.wait):
+		case <-timer.C:
 		}
+		timer.Stop()
 	}
 
 	out := map[string]bool{}
@@ -226,10 +244,7 @@ func (c *visibilityCache) refresh(slugs []string, done chan struct{}) {
 		e := ownerEntry{at: c.now()}
 		if res := c.run("gh repo list "+owner+" --limit 300 --json nameWithOwner,isPrivate", visibilityListTimeout); res.Success {
 			if m, ok := parseRepoList(res.Stdout); ok {
-				e.ok = true
-				for k, v := range m {
-					merged[k] = v
-				}
+				e.ok, e.repos = true, m
 			}
 		}
 		ownerRes[owner] = e
@@ -240,6 +255,9 @@ func (c *visibilityCache) refresh(slugs []string, done chan struct{}) {
 		c.owners = map[string]ownerEntry{}
 	}
 	for o, e := range ownerRes {
+		if !e.ok {
+			e.repos = c.owners[o].repos // keep stale entries when re-listing fails
+		}
 		c.owners[o] = e
 	}
 	next := map[string]bool{}
@@ -277,8 +295,11 @@ func (c *visibilityCache) refresh(slugs []string, done chan struct{}) {
 		case "false":
 			e.known = res.Success
 		}
+		if !e.known && isNotFound(res) {
+			e.notFound = true
+		}
 		c.mu.Lock()
-		if prev, ok := c.slugs[slug]; ok && !e.known && prev.known {
+		if prev, ok := c.slugs[slug]; ok && !e.known && !e.notFound && prev.known {
 			e = visibilityEntry{known: true, private: prev.private, at: c.now()} // keep stale value on failure
 		}
 		if c.slugs == nil {
@@ -287,4 +308,13 @@ func (c *visibilityCache) refresh(slugs []string, done chan struct{}) {
 		c.slugs[slug] = e
 		c.mu.Unlock()
 	}
+}
+
+// isNotFound reports a definitive "repo does not exist or is not visible" answer from gh (HTTP 404).
+func isNotFound(res shell.Result) bool {
+	if res.Success {
+		return false
+	}
+	out := strings.ToLower(res.Stderr + res.Stdout)
+	return strings.Contains(out, "http 404") || strings.Contains(out, "not found")
 }

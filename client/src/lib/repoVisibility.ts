@@ -29,3 +29,25 @@ export function visibilityCounts(rows: { isPrivate?: boolean }[]) {
   }
   return { public: pub, private: priv };
 }
+
+type RepoKey = { path?: string; owner?: string; name?: string; isPrivate?: boolean };
+
+const sameRepo = (a: RepoKey, b: RepoKey) =>
+  (!!a.path && a.path === b.path) || (!!a.owner && a.owner === b.owner && a.name === b.name);
+
+/**
+ * Overlays only isPrivate from a fresh server list onto the current rows (matched by path or owner/name),
+ * so a silent refetch never clobbers local edits such as an optimistic major/star toggle.
+ * Returns the same array when nothing changed.
+ */
+export function mergeFreshVisibility<T extends RepoKey>(current: T[], fresh: RepoKey[]): T[] {
+  let changed = false;
+  const next = current.map((r) => {
+    if (r.isPrivate !== undefined) return r;
+    const f = fresh.find((x) => sameRepo(r, x));
+    if (!f || f.isPrivate === undefined) return r;
+    changed = true;
+    return { ...r, isPrivate: f.isPrivate };
+  });
+  return changed ? next : current;
+}

@@ -17,12 +17,29 @@ type fakeGH struct {
 	calls  []string
 	listFn func() shell.Result
 	apiFn  func(slug string) shell.Result
+	// ownerFn, when set, answers `gh repo list <owner>`; listFn answers the user's own list.
+	ownerFn func() shell.Result
+}
+
+func (c *visibilityCache) waitIdle() {
+	for i := 0; i < 1000; i++ {
+		c.mu.Lock()
+		idle := c.inflight == nil
+		c.mu.Unlock()
+		if idle {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (f *fakeGH) run(cmd string, _ time.Duration) shell.Result {
 	f.mu.Lock()
 	f.calls = append(f.calls, cmd)
 	f.mu.Unlock()
+	if f.ownerFn != nil && strings.HasPrefix(cmd, "gh repo list ") && !strings.HasPrefix(cmd, "gh repo list --limit") {
+		return f.ownerFn()
+	}
 	if strings.HasPrefix(cmd, "gh repo list") {
 		return f.listFn()
 	}
@@ -72,7 +89,8 @@ func TestResolveCachesList(t *testing.T) {
 		t.Fatalf("expected 1 gh call (cache hit), got %v", f.calls)
 	}
 	now = now.Add(visibilityTTL + time.Second)
-	c.Resolve([]string{"me/pub"})
+	c.Resolve([]string{"me/pub"}) // slug is still served from cache; the refresh runs in the background
+	c.waitIdle()
 	if len(f.calls) != 2 {
 		t.Fatalf("expected refresh after TTL, got %v", f.calls)
 	}
@@ -146,6 +164,7 @@ func TestResolveRejectsInvalidSlugs(t *testing.T) {
 	if got := c.Resolve(bad); len(got) != 0 {
 		t.Fatalf("expected none, got %v", got)
 	}
+	c.waitIdle()
 	for _, call := range f.calls {
 		if strings.HasPrefix(call, "gh api") {
 			t.Fatalf("invalid slug reached shell: %s", call)
@@ -267,5 +286,101 @@ func TestRepoIsPrivateNotPersisted(t *testing.T) {
 	b, _ = json.Marshal(cfg)
 	if strings.Contains(string(b), "isPrivate") {
 		t.Fatalf("config round trip leaked isPrivate: %s", b)
+	}
+}
+
+func TestOwnerListExpiresAndIsRequeried(t *testing.T) {
+	visibility := "true"
+	f := &fakeGH{
+		listFn: func() shell.Result { return ok(`[]`) },
+		ownerFn: func() shell.Result {
+			return ok(`[{"nameWithOwner":"Acme/Hidden","isPrivate":` + visibility + `}]`)
+		},
+		apiFn: func(string) shell.Result { return shell.Result{} },
+	}
+	now := time.Unix(1000, 0)
+	c := newTestCache(f, &now)
+	if got := c.Resolve([]string{"acme/hidden"}); !got["acme/hidden"] {
+		t.Fatalf("got %v", got)
+	}
+	visibility = "false"
+	now = now.Add(visibilityTTL + time.Second)
+	if got := c.Resolve([]string{"acme/hidden"}); got["acme/hidden"] {
+		t.Fatalf("org visibility change should be picked up after TTL, got %v", got)
+	}
+}
+
+func TestOwnerListDeletionDropsRepo(t *testing.T) {
+	body := `[{"nameWithOwner":"Acme/Hidden","isPrivate":true}]`
+	f := &fakeGH{
+		listFn:  func() shell.Result { return ok(`[]`) },
+		ownerFn: func() shell.Result { return ok(body) },
+		apiFn:   func(string) shell.Result { return shell.Result{} },
+	}
+	now := time.Unix(1000, 0)
+	c := newTestCache(f, &now)
+	c.Resolve([]string{"acme/hidden"})
+	body = `[]`
+	now = now.Add(visibilityTTL + time.Second)
+	if got := c.Resolve([]string{"acme/hidden"}); len(got) != 0 {
+		t.Fatalf("deleted org repo should become unknown, got %v", got)
+	}
+}
+
+func TestResolveDoesNotWaitWhenSlugsFresh(t *testing.T) {
+	release := make(chan struct{})
+	f := &fakeGH{
+		listFn: func() shell.Result { return ok(listJSON) },
+		apiFn:  func(string) shell.Result { return shell.Result{} },
+	}
+	now := time.Unix(1000, 0)
+	c := newTestCache(f, &now)
+	c.Resolve([]string{"me/pub"})
+	// Expire the list so a refresh starts, but block it; a fresh-slug request must still return fast.
+	f.listFn = func() shell.Result { <-release; return ok(listJSON) }
+	now = now.Add(visibilityTTL + time.Second)
+	c.wait = 5 * time.Second
+	c.mu.Lock()
+	c.list = map[string]bool{"me/pub": false} // slug stays "fresh" in c.list, only the list TTL lapsed
+	c.mu.Unlock()
+	start := time.Now()
+	got := c.Resolve([]string{"me/pub"})
+	close(release)
+	if time.Since(start) > time.Second {
+		t.Fatal("Resolve waited on a refresh although its slugs were fresh")
+	}
+	if _, ok := got["me/pub"]; !ok {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestNotFoundHasLongerNegativeTTL(t *testing.T) {
+	f := &fakeGH{
+		listFn: func() shell.Result { return ok(listJSON) },
+		apiFn: func(slug string) shell.Result {
+			if slug == "other/gone" {
+				return shell.Result{Stderr: "gh: Not Found (HTTP 404)"}
+			}
+			return shell.Result{Stderr: "timeout"}
+		},
+	}
+	now := time.Unix(1000, 0)
+	c := newTestCache(f, &now)
+	c.Resolve([]string{"other/gone", "other/flaky"})
+	if f.callCount("gh api") != 2 {
+		t.Fatalf("calls: %v", f.calls)
+	}
+	now = now.Add(visibilityFailTTL + time.Second)
+	c.Resolve([]string{"other/gone", "other/flaky"})
+	if n := f.callCount("gh api repos/other/gone"); n != 1 {
+		t.Fatalf("404 should not be retried after the short TTL, calls=%d", n)
+	}
+	if n := f.callCount("gh api repos/other/flaky"); n != 2 {
+		t.Fatalf("transient failure should retry after the short TTL, calls=%d", n)
+	}
+	now = now.Add(visibilityNotFoundTTL)
+	c.Resolve([]string{"other/gone"})
+	if n := f.callCount("gh api repos/other/gone"); n != 2 {
+		t.Fatalf("404 should be retried after the long TTL, calls=%d", n)
 	}
 }

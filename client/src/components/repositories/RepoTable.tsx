@@ -14,7 +14,7 @@ import {
   SquareTerminal,
   Star,
   Target,
-  Unlock,
+  Eye,
   Trash2,
 } from 'lucide-react';
 
@@ -78,7 +78,7 @@ function NameCell({ row }: { row: RepoRow }) {
               className={cn('px-1.5 py-0 text-[0.6rem] normal-case', !row.isPrivate && 'bg-muted text-muted-foreground')}
               title={row.isPrivate ? 'Private repository' : 'Public repository'}
             >
-              {row.isPrivate ? <Lock /> : <Unlock />} {row.isPrivate ? 'Private' : 'Public'}
+              {row.isPrivate ? <Lock /> : <Eye />} {row.isPrivate ? 'Private' : 'Public'}
             </Badge>
           )}
           {row.isExternal && row.slug && (

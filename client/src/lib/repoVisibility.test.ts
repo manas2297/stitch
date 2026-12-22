@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { matchesVisibility, mergeVisibility, visibilityCounts } from './repoVisibility.ts';
+import { matchesVisibility, mergeFreshVisibility, mergeVisibility, visibilityCounts } from './repoVisibility.ts';
 
 test('mergeVisibility: private wins, public next, unknown otherwise', () => {
   assert.equal(mergeVisibility([{ isPrivate: false }, { isPrivate: true }]), true);
@@ -23,4 +23,24 @@ test('matchesVisibility: unknown rows only show under all', () => {
 
 test('visibilityCounts ignores unknown', () => {
   assert.deepEqual(visibilityCounts([{ isPrivate: true }, { isPrivate: false }, {}, { isPrivate: false }]), { public: 2, private: 1 });
+});
+
+test('mergeFreshVisibility: only fills isPrivate, keeps local edits', () => {
+  const current = [
+    { path: '/a', owner: 'o', name: 'a', isMajorProject: true },
+    { path: '/b', owner: 'o', name: 'b', isPrivate: false },
+    { owner: 'o', name: 'c' },
+  ];
+  const fresh = [
+    { path: '/a', owner: 'o', name: 'a', isPrivate: true, isMajorProject: false },
+    { path: '/b', owner: 'o', name: 'b', isPrivate: true },
+    { owner: 'o', name: 'c', isPrivate: false },
+    { owner: 'o', name: 'new', isPrivate: true },
+  ];
+  const out = mergeFreshVisibility(current, fresh);
+  assert.equal(out.length, 3);
+  assert.deepEqual(out[0], { path: '/a', owner: 'o', name: 'a', isMajorProject: true, isPrivate: true });
+  assert.equal(out[1].isPrivate, false);
+  assert.equal(out[2].isPrivate, false);
+  assert.equal(mergeFreshVisibility(out, fresh), out);
 });
