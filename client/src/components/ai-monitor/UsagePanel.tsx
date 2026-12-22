@@ -22,6 +22,7 @@ import BarList, { type BarItem } from './BarList';
 import { formatCount } from './format';
 import InsightList from './InsightList';
 import PromptList from './PromptList';
+import SessionFlow from './SessionFlow';
 import UsageChart from './UsageChart';
 
 const RANGES = [7, 30, 90];
@@ -131,6 +132,18 @@ export default function UsagePanel({ refreshKey }: { refreshKey: number }) {
               </CardContent>
             </Card>
           </div>
+
+          <Card className="min-w-0">
+            <CardHeader>
+              <CardTitle>Session flow</CardTitle>
+              <CardDescription>
+                Each step is a prompt or command. The line after it is the tokens used until the next one.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <SessionFlow report={report} />
+            </CardContent>
+          </Card>
 
           <UsageBreakdowns report={report} />
 
