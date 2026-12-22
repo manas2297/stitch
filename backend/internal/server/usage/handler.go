@@ -22,12 +22,16 @@ func HandleGetClaudeUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		since = time.Now().AddDate(0, 0, -n)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		helpers.WriteJSONError(w, "Cannot resolve home dir", http.StatusInternalServerError)
-		return
+	root := os.Getenv("CLAUDE_CONFIG_DIR")
+	if root == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			helpers.WriteJSONError(w, "Cannot resolve home dir", http.StatusInternalServerError)
+			return
+		}
+		root = filepath.Join(home, ".claude")
 	}
-	rep, err := Analyze(filepath.Join(home, ".claude"), since)
+	rep, err := Analyze(root, since)
 	if err != nil {
 		helpers.WriteJSONError(w, "Failed to read usage", http.StatusInternalServerError)
 		return

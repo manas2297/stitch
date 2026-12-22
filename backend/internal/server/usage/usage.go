@@ -4,6 +4,7 @@ package usage
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +19,7 @@ import (
 const (
 	maxPromptChars = 500
 	maxPrompts     = 200
+	maxSessions    = 200
 )
 
 // Tokens is a token count split the way the Anthropic API reports it.
@@ -75,8 +77,11 @@ type line struct {
 	SessionID string    `json:"sessionId"`
 	Cwd       string    `json:"cwd"`
 	IsMeta    bool      `json:"isMeta"`
-	RequestID string    `json:"requestId"`
-	Message   struct {
+	// Sidechain (subagent) and compaction records are not typed by the user.
+	IsSidechain      bool   `json:"isSidechain"`
+	IsCompactSummary bool   `json:"isCompactSummary"`
+	RequestID        string `json:"requestId"`
+	Message          struct {
 		ID      string          `json:"id"`
 		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
@@ -131,11 +136,19 @@ func Analyze(root string, since time.Time) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Newer Claude Code versions keep subagent transcripts under <session>/subagents/.
+	sub, _ := filepath.Glob(filepath.Join(root, "projects", "*", "*", "subagents", "*.jsonl"))
+	files = append(files, sub...)
 	if fi, err := os.Stat(filepath.Join(root, "projects")); err == nil && fi.IsDir() {
 		a.rep.Exists = true
 	}
 	for _, f := range files {
-		if fi, err := os.Lstat(f); err != nil || !fi.Mode().IsRegular() {
+		fi, err := os.Lstat(f)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		// A file not modified since the cutoff cannot hold newer records.
+		if !since.IsZero() && fi.ModTime().Before(since) {
 			continue
 		}
 		a.readFile(f)
@@ -167,7 +180,7 @@ func (a *aggregator) readFile(path string) {
 }
 
 func (a *aggregator) handle(b []byte, fbSession, fbProject string) {
-	if len(strings.TrimSpace(string(b))) == 0 {
+	if len(bytes.TrimSpace(b)) == 0 {
 		return
 	}
 	var l line
@@ -196,10 +209,23 @@ func (a *aggregator) handle(b []byte, fbSession, fbProject string) {
 		if l.Message.ID == "" && l.RequestID == "" {
 			key = session + "|" + l.Timestamp.String()
 		}
-		a.replies[key] = reply{l.Timestamp, session, project, l.Message.Model,
-			Tokens{u.In, u.Out, u.Create, u.Read}}
+		// Streamed chunks share ids and usage only grows: keep the per-field max, and the
+		// earliest timestamp/session so a copied or resumed transcript cannot move the spend.
+		cur, seen := a.replies[key]
+		nt := Tokens{u.In, u.Out, u.Create, u.Read}
+		if seen {
+			nt = Tokens{max(cur.tok.Input, nt.Input), max(cur.tok.Output, nt.Output),
+				max(cur.tok.CacheCreation, nt.CacheCreation), max(cur.tok.CacheRead, nt.CacheRead)}
+			if !l.Timestamp.After(cur.t) {
+				cur.t, cur.session, cur.project = l.Timestamp, session, project
+			}
+			cur.tok = nt
+			a.replies[key] = cur
+			return
+		}
+		a.replies[key] = reply{l.Timestamp, session, project, l.Message.Model, nt}
 	case "user":
-		if l.IsMeta {
+		if l.IsMeta || l.IsSidechain || l.IsCompactSummary {
 			return
 		}
 		text, ok := promptText(l.Message.Content)
@@ -219,12 +245,24 @@ func (a *aggregator) handle(b []byte, fbSession, fbProject string) {
 	}
 }
 
+var injectedPrefixes = []string{"<command-name>", "<command-message>", "<local-command-",
+	"<system-reminder>", "<user-prompt-submit-hook>", "[Request interrupted"}
+
+func isInjected(s string) bool {
+	for _, p := range injectedPrefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // promptText returns the text a human typed. Tool results and system-injected blocks are not prompts.
 func promptText(raw json.RawMessage) (string, bool) {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
 		s = strings.TrimSpace(s)
-		return s, s != "" && !strings.HasPrefix(s, "<")
+		return s, s != "" && !isInjected(s)
 	}
 	var blocks []struct {
 		Type string `json:"type"`
@@ -240,7 +278,7 @@ func promptText(raw json.RawMessage) (string, bool) {
 		}
 	}
 	s = strings.Join(parts, "\n")
-	return s, s != "" && !strings.HasPrefix(s, "<")
+	return s, s != "" && !isInjected(s)
 }
 
 func sorted(m map[string]*Bucket, byKey bool) []Bucket {
@@ -275,8 +313,8 @@ func (a *aggregator) finish() *Report {
 	a.rep.ByModel = sorted(a.model, false)
 	a.rep.ByProject = sorted(a.project, false)
 	a.rep.BySession = sorted(a.session, false)
-	if len(a.rep.BySession) > maxPrompts {
-		a.rep.BySession = a.rep.BySession[:maxPrompts]
+	if len(a.rep.BySession) > maxSessions {
+		a.rep.BySession = a.rep.BySession[:maxSessions]
 	}
 	sort.Slice(a.prompts, func(i, j int) bool { return a.prompts[i].Time.After(a.prompts[j].Time) })
 	if len(a.prompts) > maxPrompts {

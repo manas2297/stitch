@@ -79,3 +79,33 @@ func TestAnalyzeTruncatesAndMissingRoot(t *testing.T) {
 		t.Fatalf("missing: %v %+v", err, rep)
 	}
 }
+
+func TestSidechainCompactAndAngleBracketPrompts(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "projects/p/a.jsonl",
+		`{"type":"user","timestamp":"2026-12-20T10:00:00Z","isSidechain":true,"message":{"content":"sub"}}
+{"type":"user","timestamp":"2026-12-20T10:00:01Z","isCompactSummary":true,"message":{"content":"summary"}}
+{"type":"user","timestamp":"2026-12-20T10:00:02Z","message":{"content":"[Request interrupted by user]"}}
+{"type":"user","timestamp":"2026-12-20T10:00:03Z","message":{"content":"<command-name>/x</command-name>"}}
+{"type":"user","timestamp":"2026-12-20T10:00:04Z","message":{"content":"<div> is broken"}}
+`)
+	rep, _ := Analyze(root, time.Time{})
+	if rep.Prompts != 1 || rep.Recent[0].Text != "<div> is broken" {
+		t.Fatalf("%+v", rep.Recent)
+	}
+}
+
+func TestSubagentFilesAndOutOfOrderChunks(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "projects/p/s.jsonl",
+		`{"type":"assistant","timestamp":"2026-12-20T10:00:05Z","sessionId":"s","requestId":"r","message":{"id":"m","model":"x","usage":{"output_tokens":1}}}
+{"type":"assistant","timestamp":"2026-12-20T10:00:09Z","sessionId":"s","requestId":"r","message":{"id":"m","model":"x","usage":{"output_tokens":50}}}
+{"type":"assistant","timestamp":"2026-12-20T10:00:06Z","sessionId":"s","requestId":"r","message":{"id":"m","model":"x","usage":{"output_tokens":9}}}`)
+	write(t, root, "projects/p/s/subagents/agent-1.jsonl",
+		`{"type":"assistant","timestamp":"2026-12-20T10:00:00Z","isSidechain":true,"requestId":"r2","message":{"id":"m2","model":"x","usage":{"output_tokens":7}}}
+`)
+	rep, _ := Analyze(root, time.Time{})
+	if rep.Messages != 2 || rep.Totals.Output != 57 {
+		t.Fatalf("%+v", rep.Totals)
+	}
+}
