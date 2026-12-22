@@ -3,6 +3,7 @@ package usage
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -252,7 +253,83 @@ func TestSessionTitleSurvivesPromptCap(t *testing.T) {
 func TestEmptyReportHasPromptArray(t *testing.T) {
 	rep, _ := Analyze(t.TempDir(), time.Time{})
 	b, err := json.Marshal(rep)
-	if err != nil || !strings.Contains(string(b), `"recentPrompts":[]`) {
+	if err != nil || !strings.Contains(string(b), `"recentPrompts":[]`) || !strings.Contains(string(b), `"topPrompts":[]`) {
 		t.Fatalf("%v %s", err, b)
+	}
+}
+
+func userLine(session, at, text string) string {
+	return fmt.Sprintf(`{"type":"user","timestamp":"2026-12-20T%sZ","sessionId":%q,"message":{"content":%q}}`+"\n", at, session, text)
+}
+
+func replyLine(session, at, id string, out int) string {
+	return fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-20T%sZ","sessionId":%q,"requestId":%q,"message":{"id":%q,"model":"x","usage":{"output_tokens":%d}}}`+"\n",
+		at, session, id, id, out)
+}
+
+func TestTokensGoToTheLatestPromptInTheSession(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "projects/p/s1.jsonl",
+		replyLine("s1", "09:00:00", "r0", 1000)+ // before any prompt: unattributed
+			userLine("s1", "10:00:00", "one")+
+			replyLine("s1", "10:00:00", "r1", 1)+ // same instant counts
+			userLine("s1", "11:00:00", "two")+
+			replyLine("s1", "11:00:01", "r2", 20)+
+			replyLine("s1", "10:30:00", "r3", 2)) // out of order
+	write(t, root, "projects/p/s2.jsonl", userLine("s2", "10:15:00", "other")+replyLine("s2", "11:30:00", "r4", 300))
+	write(t, root, "projects/p/s1/subagents/agent-1.jsonl", replyLine("s1", "11:05:00", "r5", 4000))
+	rep, _ := Analyze(root, time.Time{})
+	got := map[string][2]int64{}
+	for _, p := range rep.Recent {
+		got[p.Text] = [2]int64{p.Total, int64(p.Replies)}
+	}
+	want := map[string][2]int64{"one": {3, 2}, "two": {4020, 2}, "other": {300, 1}}
+	if !maps.Equal(got, want) {
+		t.Fatalf("%v", got)
+	}
+	if rep.Total != 5323 {
+		t.Fatalf("unattributed replies must stay in the total: %d", rep.Total)
+	}
+	if rep.MedianPrompt != 300 || rep.HeavyPrompts != 0 {
+		t.Fatalf("median %v, heavy %d with only 3 prompts", rep.MedianPrompt, rep.HeavyPrompts)
+	}
+}
+
+func TestMedian(t *testing.T) {
+	if a, b, c := median(nil), median([]int64{1, 2, 9}), median([]int64{1, 2, 3, 9}); a != 0 || b != 2 || c != 2.5 {
+		t.Fatal(a, b, c)
+	}
+}
+
+func TestPromptLevel(t *testing.T) {
+	for _, c := range []struct {
+		total int64
+		rated int
+		want  string
+	}{{299, 5, ""}, {300, 5, "heavy"}, {999, 5, "heavy"}, {1000, 5, "veryHeavy"}, {1000, 4, ""}} {
+		if got := promptLevel(c.total, 100, c.rated); got != c.want {
+			t.Errorf("%+v: got %q", c, got)
+		}
+	}
+}
+
+func TestHeavyPromptOlderThanTheRecentList(t *testing.T) {
+	root := t.TempDir()
+	var b strings.Builder
+	for i := 0; i < maxPrompts+10; i++ {
+		at := fmt.Sprintf("10:%02d:%02d", i/60, i%60)
+		out := 10
+		if i == 0 {
+			out = 500
+		}
+		b.WriteString(userLine("s", at, fmt.Sprint("p", i)) + replyLine("s", at, fmt.Sprint("r", i), out))
+	}
+	write(t, root, "projects/p/s.jsonl", b.String())
+	rep, _ := Analyze(root, time.Time{})
+	if len(rep.TopPrompts) != maxTopPrompts || rep.TopPrompts[0].Text != "p0" || rep.TopPrompts[0].Level != "veryHeavy" {
+		t.Fatalf("%+v", rep.TopPrompts)
+	}
+	if rep.HeavyPrompts != 1 || rep.HeavyTokens != 500 {
+		t.Fatalf("%d, %d", rep.HeavyPrompts, rep.HeavyTokens)
 	}
 }

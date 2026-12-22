@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,6 +22,12 @@ const (
 	maxPrompts     = 200
 	maxSessions    = 200
 	maxTitleChars  = 120
+	maxTopPrompts  = 20
+
+	// A prompt is heavy relative to the median prompt; below minRatedPrompts a median says little.
+	heavyRatio      = 3
+	veryHeavyRatio  = 10
+	minRatedPrompts = 5
 )
 
 // Tokens is a token count split the way the Anthropic API reports it.
@@ -47,6 +54,11 @@ type Prompt struct {
 	Project   string    `json:"project"`
 	Text      string    `json:"text"`
 	Truncated bool      `json:"truncated"`
+	// Usage after this prompt, until the next one in its session.
+	Tokens  Tokens `json:"tokens"`
+	Total   int64  `json:"total"`
+	Replies int    `json:"replies"`
+	Level   string `json:"level,omitempty"` // "heavy", "veryHeavy" or empty
 }
 
 type Bucket struct {
@@ -73,6 +85,13 @@ type Report struct {
 	BySession []Bucket  `json:"bySession"`
 	Recent    []Prompt  `json:"recentPrompts"`
 	Skipped   int       `json:"skippedLines"`
+
+	TopPrompts []Prompt `json:"topPrompts"`
+	// Median of the prompts that used any tokens.
+	MedianPrompt float64 `json:"medianPromptTokens"`
+	// Prompts rated heavy or above, over the whole window rather than the capped lists.
+	HeavyPrompts int   `json:"heavyPromptCount"`
+	HeavyTokens  int64 `json:"heavyPromptTokens"`
 }
 
 type line struct {
@@ -394,6 +413,78 @@ func (a *aggregator) labelSessions() {
 	}
 }
 
+// attribute credits each reply to the latest prompt in its session at or before it. Replies with no
+// earlier prompt in the window stay out. Prompts must be sorted newest first.
+func (a *aggregator) attribute() {
+	bySession := map[string][]*Prompt{}
+	for i := range a.prompts {
+		p := &a.prompts[i]
+		bySession[p.SessionID] = append(bySession[p.SessionID], p)
+	}
+	for _, r := range a.replies {
+		ps := bySession[r.session]
+		i := sort.Search(len(ps), func(i int) bool { return !ps[i].Time.After(r.t) })
+		if i < len(ps) {
+			ps[i].Tokens.add(r.tok)
+			ps[i].Replies++
+		}
+	}
+	for i := range a.prompts {
+		a.prompts[i].Total = a.prompts[i].Tokens.Total()
+	}
+}
+
+func median(sorted []int64) float64 {
+	n := len(sorted)
+	if n == 0 {
+		return 0
+	}
+	if n%2 == 1 {
+		return float64(sorted[n/2])
+	}
+	return (float64(sorted[n/2-1]) + float64(sorted[n/2])) / 2
+}
+
+// promptLevel rates a prompt against the median of rated prompts.
+func promptLevel(total int64, median float64, rated int) string {
+	t := float64(total)
+	switch {
+	case rated < minRatedPrompts || median <= 0:
+		return ""
+	case t >= veryHeavyRatio*median:
+		return "veryHeavy"
+	case t >= heavyRatio*median:
+		return "heavy"
+	}
+	return ""
+}
+
+// ratePrompts sets levels and the heavy totals, and picks the most expensive prompts.
+func (a *aggregator) ratePrompts() {
+	var totals []int64
+	for _, p := range a.prompts {
+		if p.Total > 0 {
+			totals = append(totals, p.Total)
+		}
+	}
+	slices.Sort(totals)
+	a.rep.MedianPrompt = median(totals)
+	top := []Prompt{}
+	for i := range a.prompts {
+		p := &a.prompts[i]
+		p.Level = promptLevel(p.Total, a.rep.MedianPrompt, len(totals))
+		if p.Level != "" {
+			a.rep.HeavyPrompts++
+			a.rep.HeavyTokens += p.Total
+		}
+		if p.Total > 0 {
+			top = append(top, *p)
+		}
+	}
+	sort.SliceStable(top, func(i, j int) bool { return top[i].Total > top[j].Total })
+	a.rep.TopPrompts = top[:min(len(top), maxTopPrompts)]
+}
+
 func (a *aggregator) finish() *Report {
 	a.rep.Prompts = len(a.prompts)
 	for _, p := range a.prompts {
@@ -403,6 +494,8 @@ func (a *aggregator) finish() *Report {
 	}
 	sort.SliceStable(a.prompts, func(i, j int) bool { return a.prompts[i].Time.After(a.prompts[j].Time) })
 	a.labelSessions()
+	a.attribute()
+	a.ratePrompts()
 	for _, r := range a.replies {
 		a.rep.Totals.add(r.tok)
 		a.rep.Messages++
