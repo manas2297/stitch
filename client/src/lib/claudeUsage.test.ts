@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { cacheHitRate, fillDays, formatShare, formatTimes, formatTokens, projectName, promptsByTokens, usageInsights } from './claudeUsage.ts';
-import type { UsageBucket, UsageDay, UsagePrompt, UsageReport } from './claudeUsage.ts';
+import {
+  cacheHitRate, edgeWidth, fillDays, flowNotes, formatShare, formatTimes, formatTokens, prPlace, projectName, promptsByTokens, usageInsights,
+} from './claudeUsage.ts';
+import type { SessionFlow, SessionPR, UsageBucket, UsageDay, UsagePrompt, UsageReport } from './claudeUsage.ts';
 
 const tokens = (o = {}) => ({ input: 0, output: 0, cacheCreation: 0, cacheRead: 0, ...o });
 const bucket = (key: string, total: number, o = {}): UsageBucket => ({
@@ -12,7 +14,12 @@ const bucket = (key: string, total: number, o = {}): UsageBucket => ({
 const report = (o = {}): UsageReport => ({
   exists: true, since: '', totals: tokens(), total: 100, messages: 0, promptCount: 0,
   byDay: [], byModel: [], byProject: [], bySession: [], recentPrompts: [], skippedLines: 0,
-  topPrompts: [], medianPromptTokens: 0, heavyPromptCount: 0, heavyPromptTokens: 0, ...o,
+  topPrompts: [], medianPromptTokens: 0, heavyPromptCount: 0, heavyPromptTokens: 0,
+  sessionFlows: [], heavySessionCount: 0, heavySessionPRCount: 0, ...o,
+});
+const flow = (o = {}): SessionFlow => ({
+  sessionId: 's', project: '/r', title: 't', steps: [], total: 0, heavySteps: 0, heavyTokens: 0,
+  omittedSteps: 0, omittedTokens: 0, unattributedTokens: 0, sharedSteps: 0, prs: [], ...o,
 });
 const series = (totals: number[]): UsageDay[] =>
   totals.map((total, i) => ({ date: `2026-01-${String(i + 1).padStart(2, '0')}`, total, output: 0, prompts: 0 }));
@@ -115,6 +122,38 @@ test('insights: heavy prompts', () => {
   assert.deepEqual(titles(heavy(0)), []);
 });
 
+test('insights: heavy sessions that led to a PR', () => {
+  const heavy = (count: number, prs: number) => titles(report({ heavySessionCount: count, heavySessionPRCount: prs }));
+  assert.deepEqual(heavy(8, 3), ['3 of 8 token-heavy sessions led to a PR']);
+  assert.deepEqual(heavy(1, 1), ['1 of 1 token-heavy session led to a PR']);
+  assert.deepEqual(heavy(2, 0), ['0 of 2 token-heavy sessions led to a PR']);
+  assert.deepEqual(heavy(0, 0), []);
+});
+
+test('edgeWidth: none without tokens, else 2 to 14', () => {
+  assert.deepEqual([0, 50, 100].map((n) => edgeWidth(n, 100)), [0, 8, 14]);
+  assert.ok(edgeWidth(1, 1e9) >= 2);
+  assert.equal(edgeWidth(0, 0), 0);
+});
+
+test('prPlace: a step shown, or before them', () => {
+  const pr = (step: number): SessionPR => ({ number: 1, url: 'https://x.test/1', repository: 'o/r', time: '', step });
+  assert.equal(prPlace(pr(0), flow()), 'linked before the steps shown');
+  assert.equal(prPlace(pr(1), flow()), 'linked during step 1');
+  assert.equal(prPlace(pr(5), flow({ omittedSteps: 5 })), 'linked before the steps shown');
+  assert.equal(prPlace(pr(6), flow({ omittedSteps: 5 })), 'linked during step 6');
+});
+
+test('flowNotes: only what applies', () => {
+  assert.deepEqual(flowNotes(flow()), []);
+  assert.deepEqual(flowNotes(flow({ omittedSteps: 5, omittedTokens: 1500, unattributedTokens: 20, sharedSteps: 2 })), [
+    '5 earlier steps (1.5K tokens) are not shown.',
+    '20 tokens were used before the first step in this range.',
+    'This session continues a copy of another one. 2 shared steps, and tokens used before its own first step, are shown there.',
+  ]);
+  assert.deepEqual(flowNotes(flow({ omittedSteps: 1, omittedTokens: 5 })), ['1 earlier step (5 tokens) is not shown.']);
+});
+
 test('insights: per prompt and skipped lines', () => {
   const got = usageInsights(report({ total: 3000, promptCount: 2, messages: 5, skippedLines: 1 }), []);
   assert.deepEqual(got.map((i) => i.title), ['About 1.5K tokens per prompt', '1 transcript line could not be read']);
@@ -128,11 +167,11 @@ test('insights: fixed order', () => {
   const got = titles(
     report({
       totals: tokens({ input: 1, cacheRead: 9 }), promptCount: 1, messages: 1, skippedLines: 2,
-      heavyPromptCount: 1, heavyPromptTokens: 5, byModel: two, byProject: two, bySession: two,
+      heavyPromptCount: 1, heavyPromptTokens: 5, heavySessionCount: 2, heavySessionPRCount: 1, byModel: two, byProject: two, bySession: two,
     }),
     days,
   );
-  const order = [/^Cache/, /^Usage is/, /^Busiest/, /^One session/, /^1 prompt used/, /^Most usage/, /handles/, /per prompt/, /transcript/];
+  const order = [/^Cache/, /^Usage is/, /^Busiest/, /^One session/, /^1 prompt used/, /^1 of 2/, /^Most usage/, /handles/, /per prompt/, /transcript/];
   assert.equal(got.length, order.length);
   order.forEach((re, i) => assert.match(got[i], re));
 });

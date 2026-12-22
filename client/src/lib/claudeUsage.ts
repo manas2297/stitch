@@ -31,6 +31,36 @@ export interface UsagePrompt {
   replies: number;
   /** Rated by the backend against the median prompt. */
   level?: 'heavy' | 'veryHeavy';
+  /** A slash or shell command; only session flows contain these. */
+  command?: boolean;
+}
+
+/** A pull request Claude Code linked to a session. The backend only passes on http(s) URLs. */
+export interface SessionPR {
+  number: number;
+  url: string;
+  repository: string;
+  time: string;
+  /** 1-based step during which it was first linked, counting omitted steps; 0 is before the first step. */
+  step: number;
+}
+
+/** One session as an ordered chain of prompts and commands. Totals include omitted steps. */
+export interface SessionFlow {
+  sessionId: string;
+  project: string;
+  title: string;
+  steps: UsagePrompt[];
+  total: number;
+  heavySteps: number;
+  heavyTokens: number;
+  omittedSteps: number;
+  omittedTokens: number;
+  /** Used before the session's first step in the range. */
+  unattributedTokens: number;
+  /** Steps copied from another session, which shows them. */
+  sharedSteps: number;
+  prs: SessionPR[];
 }
 
 export interface UsageReport {
@@ -51,6 +81,11 @@ export interface UsageReport {
   medianPromptTokens: number;
   heavyPromptCount: number;
   heavyPromptTokens: number;
+  /** Sessions with a heavy step, or the ones that used the most when there are none. */
+  sessionFlows: SessionFlow[];
+  /** Not limited to the sessions in sessionFlows. */
+  heavySessionCount: number;
+  heavySessionPRCount: number;
 }
 
 export interface UsageDay {
@@ -86,6 +121,31 @@ export const formatTimes = (n: number): string => `${n < 10 ? Number(n.toFixed(1
 
 /** Last path segment, enough to recognise a project; show the full path in a title. */
 export const projectName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
+/** Thickness in px of a flow edge, relative to the largest one shown. */
+export const edgeWidth = (total: number, max: number): number => (total > 0 && max > 0 ? 2 + 12 * Math.min(total / max, 1) : 0);
+
+/** Where in a session a pull request was first linked. */
+export const prPlace = (pr: SessionPR, flow: SessionFlow): string =>
+  pr.step <= flow.omittedSteps ? 'linked before the steps shown' : `linked during step ${pr.step}`;
+
+/** What a flow leaves out, in full sentences. */
+export function flowNotes(flow: SessionFlow): string[] {
+  const out: string[] = [];
+  if (flow.omittedSteps > 0) {
+    const one = flow.omittedSteps === 1;
+    out.push(`${flow.omittedSteps} earlier ${one ? 'step' : 'steps'} (${formatTokens(flow.omittedTokens)} tokens) ${one ? 'is' : 'are'} not shown.`);
+  }
+  if (flow.unattributedTokens > 0) {
+    out.push(`${formatTokens(flow.unattributedTokens)} tokens were used before the first step in this range.`);
+  }
+  if (flow.sharedSteps > 0) {
+    out.push(
+      `This session continues a copy of another one. ${flow.sharedSteps} shared ${flow.sharedSteps === 1 ? 'step' : 'steps'}, and tokens used before its own first step, are shown there.`,
+    );
+  }
+  return out;
+}
 
 function dayKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -181,6 +241,15 @@ export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] 
       level: 'info',
       title: `${n} ${n === 1 ? 'prompt' : 'prompts'} used ${formatShare(report.heavyPromptTokens, report.total)} of your tokens`,
       detail: `${n === 1 ? 'It' : 'Each'} used at least 3× your typical prompt (${formatTokens(report.medianPromptTokens)}). Sort the prompt list by most tokens to see ${n === 1 ? 'it' : 'them'}.`,
+    });
+  }
+
+  if (report.heavySessionCount > 0) {
+    const n = report.heavySessionCount;
+    out.push({
+      level: 'info',
+      title: `${report.heavySessionPRCount} of ${n} token-heavy ${n === 1 ? 'session' : 'sessions'} led to a PR`,
+      detail: 'A session counts when one of its steps used at least 3× your typical prompt. PRs are the ones Claude Code linked to it.',
     });
   }
 
