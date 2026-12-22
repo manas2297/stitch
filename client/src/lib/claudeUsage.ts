@@ -43,6 +43,8 @@ export interface SessionPR {
   time: string;
   /** 1-based step during which it was first linked, counting omitted steps; 0 is before the first step. */
   step: number;
+  /** Another session linked it first, so this one is not taken to have opened it. */
+  openedElsewhere: boolean;
 }
 
 /** One session as an ordered chain of prompts and commands. Totals include omitted steps. */
@@ -124,6 +126,9 @@ export const projectName = (path: string): string => path.split(/[\\/]/).filter(
 
 /** Thickness in px of a flow edge, relative to the largest one shown. */
 export const edgeWidth = (total: number, max: number): number => (total > 0 && max > 0 ? 2 + 12 * Math.min(total / max, 1) : 0);
+
+/** The pull requests that count as a session's result. */
+export const openedPRs = (flow: SessionFlow): SessionPR[] => flow.prs.filter((pr) => !pr.openedElsewhere);
 
 /** Where in a session a pull request was first linked. */
 export const prPlace = (pr: SessionPR, flow: SessionFlow): string =>
@@ -248,8 +253,9 @@ export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] 
     const n = report.heavySessionCount;
     out.push({
       level: 'info',
-      title: `${report.heavySessionPRCount} of ${n} token-heavy ${n === 1 ? 'session' : 'sessions'} led to a PR`,
-      detail: 'A session counts when one of its steps used at least 3× your typical prompt. PRs are the ones Claude Code linked to it.',
+      title: `${report.heavySessionPRCount} of ${n} token-heavy ${n === 1 ? 'session has' : 'sessions have'} a linked PR`,
+      detail:
+        'These sessions have a step that used at least 3× your typical prompt. The PR may be older than that step or this range, and counts only for the first session linked to it.',
     });
   }
 

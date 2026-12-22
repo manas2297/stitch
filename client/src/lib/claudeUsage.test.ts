@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  cacheHitRate, edgeWidth, fillDays, flowNotes, formatShare, formatTimes, formatTokens, prPlace, projectName, promptsByTokens, usageInsights,
+  cacheHitRate, edgeWidth, fillDays, flowNotes, formatShare, formatTimes, formatTokens, openedPRs, prPlace, projectName, promptsByTokens, usageInsights,
 } from './claudeUsage.ts';
 import type { SessionFlow, SessionPR, UsageBucket, UsageDay, UsagePrompt, UsageReport } from './claudeUsage.ts';
 
@@ -122,11 +122,11 @@ test('insights: heavy prompts', () => {
   assert.deepEqual(titles(heavy(0)), []);
 });
 
-test('insights: heavy sessions that led to a PR', () => {
+test('insights: heavy sessions with a linked PR', () => {
   const heavy = (count: number, prs: number) => titles(report({ heavySessionCount: count, heavySessionPRCount: prs }));
-  assert.deepEqual(heavy(8, 3), ['3 of 8 token-heavy sessions led to a PR']);
-  assert.deepEqual(heavy(1, 1), ['1 of 1 token-heavy session led to a PR']);
-  assert.deepEqual(heavy(2, 0), ['0 of 2 token-heavy sessions led to a PR']);
+  assert.deepEqual(heavy(8, 3), ['3 of 8 token-heavy sessions have a linked PR']);
+  assert.deepEqual(heavy(1, 1), ['1 of 1 token-heavy session has a linked PR']);
+  assert.deepEqual(heavy(2, 0), ['0 of 2 token-heavy sessions have a linked PR']);
   assert.deepEqual(heavy(0, 0), []);
 });
 
@@ -136,8 +136,16 @@ test('edgeWidth: none without tokens, else 2 to 14', () => {
   assert.equal(edgeWidth(0, 0), 0);
 });
 
+const pr = (step: number, o = {}): SessionPR => ({
+  number: 1, url: 'https://x.test/1', repository: 'o/r', time: '', step, openedElsewhere: false, ...o,
+});
+
+test('openedPRs: not the ones another session opened', () => {
+  const own = pr(1);
+  assert.deepEqual(openedPRs(flow({ prs: [pr(1, { openedElsewhere: true }), own] })), [own]);
+});
+
 test('prPlace: a step shown, or before them', () => {
-  const pr = (step: number): SessionPR => ({ number: 1, url: 'https://x.test/1', repository: 'o/r', time: '', step });
   assert.equal(prPlace(pr(0), flow()), 'linked before the steps shown');
   assert.equal(prPlace(pr(1), flow()), 'linked during step 1');
   assert.equal(prPlace(pr(5), flow({ omittedSteps: 5 })), 'linked before the steps shown');

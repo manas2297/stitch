@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, CircleDashed, Flame, GitPullRequest, MessageSquareText, SquareTerminal } from 'lucide-react';
+import { CircleDashed, Flame, GitPullRequest, MessageSquareText, SquareTerminal } from 'lucide-react';
 
 import { Badge } from '@/components/ui/Badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -9,6 +9,7 @@ import {
   flowNotes,
   formatTimes,
   formatTokens,
+  openedPRs,
   prPlace,
   projectName,
   type SessionFlow as Flow,
@@ -21,14 +22,11 @@ import { PROMPT_LEVELS, formatCount, formatDate, formatShortDate } from './forma
 
 const NODE = 'flex min-w-0 flex-1 flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left';
 
-const EDGE = {
-  heavy: { bar: 'bg-warning', arrow: 'text-warning' },
-  veryHeavy: { bar: 'bg-destructive', arrow: 'text-destructive' },
-};
+const EDGE = { heavy: 'bg-warning', veryHeavy: 'bg-destructive' };
 
 const flowTitle = (f: Flow) => f.title || f.sessionId.slice(0, 8);
 
-/** One session as a chain: prompts and commands, the tokens used between them, and the PRs it led to. */
+/** One session as a chain: prompts and commands, the tokens used between them, and the PRs it opened. */
 export default function SessionFlow({ report }: { report: UsageReport }) {
   const [selected, setSelected] = useState<string | null>(null);
   const flows = report.sessionFlows;
@@ -53,13 +51,13 @@ export default function SessionFlow({ report }: { report: UsageReport }) {
               <span className="truncate">{flowTitle(flow)}</span>
             </SelectValue>
           </SelectTrigger>
-          <SelectContent position="popper" align="start" className="max-h-80 w-(--radix-select-trigger-width)">
+          <SelectContent position="popper" align="start" className="max-h-[min(20rem,var(--radix-select-content-available-height))] w-(--radix-select-trigger-width)">
             {flows.map((f) => (
               <SelectItem key={f.sessionId} value={f.sessionId} className="*:[span]:last:min-w-0">
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">{flowTitle(f)}</span>
                   <span className="text-muted-foreground truncate text-xs">
-                    {projectName(f.project)} · {formatTokens(f.total)} tokens · {f.prs.length ? prLabel(f.prs) : 'No PR'}
+                    {projectName(f.project)} · {formatTokens(f.total)} tokens · {prLabel(openedPRs(f))}
                   </span>
                 </span>
               </SelectItem>
@@ -85,10 +83,14 @@ export default function SessionFlow({ report }: { report: UsageReport }) {
   );
 }
 
-const prLabel = (prs: SessionPR[]) => (prs.length === 1 ? `PR #${prs[0].number}` : `${prs.length} PRs`);
+function prLabel(prs: SessionPR[]): string {
+  if (prs.length === 0) return 'No PR';
+  return prs.length === 1 ? `PR #${prs[0].number}` : `${prs.length} PRs`;
+}
 
 function Chain({ flow, median }: { flow: Flow; median: number }) {
   const largest = Math.max(...flow.steps.map((s) => s.total));
+  const opened = openedPRs(flow);
   return (
     <div className="@container">
       <ol
@@ -99,7 +101,7 @@ function Chain({ flow, median }: { flow: Flow; median: number }) {
           const number = flow.omittedSteps + i + 1;
           return (
             <li key={number} className="flex min-w-0 flex-col @2xl:flex-row">
-              <StepNode step={step} number={number} median={median} prs={flow.prs.filter((pr) => pr.step === number)} />
+              <StepNode step={step} number={number} median={median} prs={opened.filter((pr) => pr.step === number)} />
               <Edge step={step} largest={largest} last={i === flow.steps.length - 1} />
             </li>
           );
@@ -228,21 +230,26 @@ function StepDetail({
 /** Tokens used after a step. Points down in one column, right when the chain runs across. */
 function Edge({ step, largest, last }: { step: UsagePrompt; largest: number; last: boolean }) {
   const width = edgeWidth(step.total, largest);
-  const color = step.level ? EDGE[step.level] : { bar: 'bg-primary', arrow: 'text-primary' };
+  const color = step.level ? EDGE[step.level] : 'bg-primary';
+  // The head is always wider than the line, so the direction shows on thick edges too.
+  const size = { '--edge': `${width}px`, '--head': `${width + 8}px`, '--tip': `${width / 2 + 5}px` } as React.CSSProperties;
   return (
-    <div className="flex shrink-0 items-center gap-2 py-1 pl-4 @2xl:w-20 @2xl:flex-col-reverse @2xl:justify-center @2xl:gap-0.5 @2xl:px-1 @2xl:py-0">
-      <div aria-hidden className="flex w-4 flex-col items-center @2xl:w-full @2xl:flex-row">
+    <div className="flex shrink-0 items-center gap-2 py-1 pl-3 @2xl:w-20 @2xl:flex-col-reverse @2xl:justify-center @2xl:gap-0.5 @2xl:px-1 @2xl:py-0">
+      <div aria-hidden style={size} className="flex w-6 flex-col items-center @2xl:w-full @2xl:flex-row">
         <span
-          style={{ '--edge': `${width}px` } as React.CSSProperties}
           className={cn(
             'h-6 @2xl:h-auto @2xl:flex-1',
             width > 0
-              ? cn('w-(--edge) rounded-[2px] @2xl:h-(--edge) @2xl:w-auto', color.bar)
+              ? cn('w-(--edge) @2xl:h-(--edge) @2xl:w-auto', color)
               : 'border-muted-foreground/60 border-l border-dashed @2xl:border-t @2xl:border-l-0',
           )}
         />
-        <ChevronDown
-          className={cn('-mt-1.5 size-4 shrink-0 @2xl:mt-0 @2xl:-ml-1.5 @2xl:-rotate-90', width > 0 ? color.arrow : 'text-muted-foreground')}
+        <span
+          className={cn(
+            'h-(--tip) w-(--head) shrink-0 [clip-path:polygon(0_0,100%_0,50%_100%)]',
+            '@2xl:h-(--head) @2xl:w-(--tip) @2xl:[clip-path:polygon(0_0,100%_50%,0_100%)]',
+            width > 0 ? color : 'bg-muted-foreground',
+          )}
         />
       </div>
       <span className="text-xs font-semibold tabular-nums">
@@ -268,29 +275,40 @@ function PRLink({ pr }: { pr: SessionPR }) {
 }
 
 function Outcome({ flow }: { flow: Flow }) {
-  if (flow.prs.length === 0) {
+  const opened = openedPRs(flow);
+  const elsewhere = flow.prs.filter((pr) => pr.openedElsewhere);
+  const alsoLinked = elsewhere.length > 0 && (
+    <p className="text-muted-foreground flex flex-wrap gap-x-1.5 text-xs">
+      Also linked, opened in another session:
+      {elsewhere.map((pr) => (
+        <PRLink key={pr.url} pr={pr} />
+      ))}
+    </p>
+  );
+  if (opened.length === 0) {
     return (
       <div className={cn(NODE, 'text-muted-foreground border-dashed')}>
         <span className="text-foreground flex items-center gap-1.5 text-sm font-semibold">
           <CircleDashed aria-hidden className="size-4" /> No PR
         </span>
-        <span className="text-xs">None linked to this session</span>
+        {alsoLinked || <span className="text-xs">None linked to this session</span>}
       </div>
     );
   }
   return (
     <div className={cn(NODE, 'border-success/40 bg-success/5')}>
       <span className="flex items-center gap-1.5 text-sm font-semibold">
-        <GitPullRequest aria-hidden className="text-success size-4" /> {flow.prs.length === 1 ? 'PR' : `${flow.prs.length} PRs`}
+        <GitPullRequest aria-hidden className="text-success size-4" /> {opened.length === 1 ? 'PR' : `${opened.length} PRs`}
       </span>
       <ul className="flex flex-col gap-0.5 text-xs">
-        {flow.prs.map((pr) => (
+        {opened.map((pr) => (
           <li key={pr.url} className="flex flex-wrap gap-x-1.5">
             <PRLink pr={pr} />
             <span className="text-muted-foreground">{prPlace(pr, flow)}</span>
           </li>
         ))}
       </ul>
+      {alsoLinked}
     </div>
   );
 }
