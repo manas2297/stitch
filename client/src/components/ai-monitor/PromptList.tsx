@@ -8,14 +8,9 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatTimes, formatTokens, projectName, promptsByTokens, type UsagePrompt, type UsageReport } from '@/lib/claudeUsage';
 import { cn } from '@/lib/utils';
-import { formatCount, formatDate, timeAgo } from './format';
+import { PROMPT_LEVELS, formatCount, formatDate, timeAgo } from './format';
 
 const PAGE = 20;
-
-const LEVELS = {
-  heavy: { label: 'Heavy', badge: 'orange', row: 'bg-warning/5' },
-  veryHeavy: { label: 'Very heavy', badge: 'red', row: 'bg-destructive/5' },
-} as const;
 
 type Sort = 'newest' | 'tokens';
 
@@ -101,7 +96,7 @@ function PromptRow({ prompt: p, median, showAll }: { prompt: UsagePrompt; median
   const [clipped, setClipped] = useState(false);
   const text = useRef<HTMLParagraphElement>(null);
   const expanded = open || showAll;
-  const level = p.level && LEVELS[p.level];
+  const level = p.level && PROMPT_LEVELS[p.level];
 
   useLayoutEffect(() => {
     const el = text.current;
