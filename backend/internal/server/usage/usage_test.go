@@ -131,6 +131,71 @@ func TestWindowStart(t *testing.T) {
 	}
 }
 
+func TestWindowStartWhereMidnightIsSkipped(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Skip("no timezone data")
+	}
+	got := windowStart(time.Date(2026, 9, 8, 12, 0, 0, 0, loc), 3)
+	if got.Format("2006-01-02 15") != "2026-09-06 01" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestCopiedTranscriptCountsOnce(t *testing.T) {
+	root := t.TempDir()
+	rec := func(session string) string {
+		return `{"type":"user","uuid":"u1","timestamp":"2026-12-20T10:00:00Z","sessionId":"` + session + `","message":{"content":"one"}}
+{"type":"assistant","timestamp":"2026-12-20T10:00:01Z","sessionId":"` + session + `","requestId":"r","message":{"id":"m","model":"x","usage":{"output_tokens":7}}}
+{"type":"user","timestamp":"2026-12-20T10:00:02Z","sessionId":"` + session + `","message":{"content":"no uuid"}}
+`
+	}
+	write(t, root, "projects/p/a.jsonl", rec("a"))
+	write(t, root, "projects/p/b.jsonl", rec("b"))
+	rep, _ := Analyze(root, time.Time{})
+	// Records without a uuid cannot be matched, so both copies stay.
+	if rep.Prompts != 3 || rep.Messages != 1 {
+		t.Fatalf("prompts %d replies %d", rep.Prompts, rep.Messages)
+	}
+	for _, s := range rep.BySession {
+		if s.Key == "a" && (s.Total != 7 || s.Prompts != 2) || s.Key == "b" && (s.Total != 0 || s.Prompts != 1) {
+			t.Fatalf("copy moved usage: %+v", rep.BySession)
+		}
+	}
+}
+
+func TestInjectedText(t *testing.T) {
+	for _, c := range []struct{ name, content, want string }{
+		{"reminder block then text", `[{"type":"text","text":"<system-reminder>x</system-reminder>"},{"type":"text","text":"typed"}]`, "typed"},
+		{"reminder and text in one string", `"<system-reminder>x</system-reminder>\n\ntyped"`, "typed"},
+		{"several wrappers", `"<ide_opened_file>f</ide_opened_file><ide_selection>s</ide_selection> typed"`, "typed"},
+		{"task notification", `"<task-notification>\n<task-id>1</task-id></task-notification>"`, ""},
+		{"wake with attributes", `"<wake reason=\"x\">go</wake>"`, ""},
+		{"slash command", `"<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args>y</command-args>"`, ""},
+		{"shell command", `"<bash-input>ls</bash-input><bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>"`, ""},
+		{"user markup", `"<div> is broken"`, "<div> is broken"},
+		{"unclosed known tag", `"<task-notification> shows up as a prompt"`, "<task-notification> shows up as a prompt"},
+		{"longer tag name", `"<wakeup>x</wakeup>"`, "<wakeup>x</wakeup>"},
+	} {
+		if got, ok := promptText(json.RawMessage(c.content)); got != c.want || ok != (c.want != "") {
+			t.Errorf("%s: got %q, %v", c.name, got, ok)
+		}
+	}
+}
+
+func TestOnlyHumanOriginIsAPrompt(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "projects/p/a.jsonl",
+		`{"type":"user","timestamp":"2026-12-20T10:00:00Z","origin":{"kind":"human"},"message":{"content":"typed"}}
+{"type":"user","timestamp":"2026-12-20T10:00:01Z","origin":{"kind":"task-notification"},"message":{"content":"done"}}
+{"type":"user","timestamp":"2026-12-20T10:00:02Z","message":{"content":"older format"}}
+`)
+	rep, _ := Analyze(root, time.Time{})
+	if rep.Prompts != 2 {
+		t.Fatalf("%+v", rep.Recent)
+	}
+}
+
 func TestDaysAreLocal(t *testing.T) {
 	old := time.Local
 	time.Local = time.FixedZone("IST", 5*3600+1800)
