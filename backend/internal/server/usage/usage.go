@@ -70,7 +70,7 @@ type Prompt struct {
 	Level   string `json:"level,omitempty"` // "heavy", "veryHeavy" or empty
 	// A slash or shell command that started a turn. Only session flows contain these.
 	Command bool `json:"command,omitempty"`
-	// Largest context of a main-thread reply after this step.
+	// Largest context of a main-thread reply after this step, in this session only.
 	Context int64 `json:"context,omitempty"`
 	// Times the conversation was compacted between this step and the next one in its session.
 	Compactions int `json:"compactions,omitempty"`
@@ -834,8 +834,9 @@ func (a *aggregator) stepAt(session string, t time.Time) *Prompt {
 	return steps[i]
 }
 
-// attribute credits each reply and compaction to the latest step in its session at or before it.
-// Prompts must be sorted newest first.
+// attribute credits each reply and compaction to the latest step in its session at or before it. A
+// fork's step can be another session's: that step gets the fork's tokens, but not its context or
+// compactions, which describe a different conversation. Prompts must be sorted newest first.
 func (a *aggregator) attribute() {
 	for _, set := range []*promptSet{&a.prompts, &a.commands} {
 		for i := range set.items {
@@ -864,12 +865,12 @@ func (a *aggregator) attribute() {
 		}
 		step.Tokens.add(r.tok)
 		step.Replies++
-		if r.main {
+		if r.main && r.session == step.SessionID {
 			step.Context = max(step.Context, r.context())
 		}
 	}
 	for _, c := range a.compactions {
-		if step := a.stepAt(c.session, c.t); step != nil {
+		if step := a.stepAt(c.session, c.t); step != nil && c.session == step.SessionID {
 			step.Compactions++
 		}
 	}
@@ -934,8 +935,8 @@ func (a *aggregator) ratePrompts() {
 	}
 }
 
-// buildFlows turns sessions into chains of steps, most heavy spend first, then most spend. It needs attributed and
-// rated steps, and labelled sessions.
+// buildFlows turns sessions into chains of steps, most heavy spend first, then most spend. It needs
+// attributed and rated steps, and labelled sessions.
 func (a *aggregator) buildFlows() {
 	own := map[string][]Prompt{}
 	for _, p := range slices.Backward(a.steps) {

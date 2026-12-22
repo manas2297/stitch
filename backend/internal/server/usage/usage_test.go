@@ -800,6 +800,25 @@ func TestCompactions(t *testing.T) {
 	}
 }
 
+func TestForkKeepsItsContextOffTheOriginal(t *testing.T) {
+	root := t.TempDir()
+	shared := func(s string) string {
+		return uuidLine("u1", s, "10:00:00", "one") + contextLine(s, "10:00:01", "r1", 0, 0, 100)
+	}
+	write(t, root, "projects/p/a.jsonl", shared("a"))
+	// The fork replies and compacts before its first own prompt.
+	write(t, root, "projects/p/b.jsonl", shared("b")+
+		contextLine("b", "10:00:02", "r2", 0, 0, 900)+compactLine("c1", "b", "10:00:03")+
+		uuidLine("u2", "b", "10:01:00", "own")+contextLine("b", "10:01:01", "r3", 0, 0, 50)+compactLine("c2", "b", "10:01:02"))
+	rep, _ := Analyze(root, time.Time{})
+	if s := flowOf(t, rep, "a").Steps[0]; s.Context != 100 || s.Compactions != 0 || s.Total != 1002 || s.Replies != 2 {
+		t.Errorf("original %+v", s)
+	}
+	if s := flowOf(t, rep, "b").Steps[0]; s.Context != 50 || s.Compactions != 1 || s.Total != 51 {
+		t.Errorf("fork %+v", s)
+	}
+}
+
 func TestLargeContextTotals(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "projects/p/s.jsonl",
