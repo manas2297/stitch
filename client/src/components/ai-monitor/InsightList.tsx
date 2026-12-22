@@ -1,6 +1,7 @@
-import { AlertOctagon, AlertTriangle, CheckCircle2, Info, Trash2 } from 'lucide-react';
+import { AlertOctagon, AlertTriangle, ArrowRight, CheckCircle2, Info, Trash2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import type { ViewLink } from '@/lib/monitorView';
 import { cn } from '@/lib/utils';
 import type { ActionRef, Insight } from './types';
 
@@ -11,8 +12,16 @@ const LEVELS: Record<Insight['level'], { icon: typeof Info; className: string; l
   good: { icon: CheckCircle2, className: 'text-success', label: 'OK' },
 };
 
-/** Insights with a level icon, and a cleanup button on those that carry an action. */
-export default function InsightList({ insights, onAction }: { insights: Insight[]; onAction?: (ref: ActionRef) => void }) {
+/** Insights with a level icon, and a button on those that carry a cleanup action or a link. */
+export default function InsightList({
+  insights,
+  onAction,
+  onOpen,
+}: {
+  insights: Insight[];
+  onAction?: (ref: ActionRef) => void;
+  onOpen?: (link: ViewLink) => void;
+}) {
   return (
     <ul className="flex flex-col divide-y">
       {insights.map((ins) => {
@@ -27,6 +36,11 @@ export default function InsightList({ insights, onAction }: { insights: Insight[
               {ins.action && onAction && (
                 <Button size="xs" variant="outline" className="mt-2" onClick={() => onAction(ins.action!)}>
                   <Trash2 /> Review cleanup
+                </Button>
+              )}
+              {ins.link && onOpen && (
+                <Button size="xs" variant="outline" className="mt-2" onClick={() => onOpen(ins.link!)}>
+                  {ins.link.label} <ArrowRight />
                 </Button>
               )}
             </div>

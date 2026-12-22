@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatShare } from '@/lib/claudeUsage';
+import { cn } from '@/lib/utils';
 import { formatBytes, formatCount } from './format';
 
 export interface BarItem {
@@ -13,6 +14,8 @@ export interface BarItem {
   extra?: ReactNode;
   /** Second line under the label. */
   sub?: ReactNode;
+  /** Makes the row a button named by its label. */
+  onOpen?: () => void;
 }
 
 /** Ranked horizontal bars sized relative to the largest item, labelled with size and share of total. */
@@ -38,10 +41,21 @@ export default function BarList({
     <ul className="flex flex-col gap-3">
       {items.map((item) => {
         const row = (
-          <li key={item.key} className="flex flex-col gap-1.5">
+          <li key={item.key} className={cn('flex flex-col gap-1.5', item.onOpen && 'hover:bg-accent/60 relative -mx-2 -my-1.5 rounded-md px-2 py-1.5')}>
             <div className="flex items-baseline justify-between gap-3 text-sm">
               <span className="flex min-w-0 items-center gap-2">
-                <span className="truncate font-medium">{item.label}</span>
+                {item.onOpen ? (
+                  // The button's ::after covers the row, so all of it can be clicked.
+                  <button
+                    type="button"
+                    onClick={item.onOpen}
+                    className="focus-visible:after:ring-ring/50 cursor-pointer truncate text-left font-medium outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-[3px]"
+                  >
+                    {item.label}
+                  </button>
+                ) : (
+                  <span className="truncate font-medium">{item.label}</span>
+                )}
                 {item.extra}
               </span>
               <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
