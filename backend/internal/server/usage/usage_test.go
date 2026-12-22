@@ -732,3 +732,107 @@ func TestSessionTitles(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// contextLine is a reply whose context is input + write + read tokens.
+func contextLine(session, at, id string, input, write, read int) string {
+	usage := fmt.Sprintf(`"usage":{"input_tokens":%d,"cache_creation_input_tokens":%d,"cache_read_input_tokens":%d,`, input, write, read)
+	return strings.Replace(replyLine(session, at, id, 1), `"usage":{`, usage, 1)
+}
+
+func sidechain(line string) string { return strings.Replace(line, `{`, `{"isSidechain":true,`, 1) }
+
+func compactLine(uuid, session, at string) string {
+	return fmt.Sprintf(`{"type":"system","subtype":"compact_boundary","uuid":%q,"timestamp":"2026-12-20T%sZ","sessionId":%q}`+"\n", uuid, at, session)
+}
+
+func TestContextPerStep(t *testing.T) {
+	root := t.TempDir()
+	forked := contextLine("s", "10:00:01", "r1", 1, 20, 300)
+	write(t, root, "projects/p/s.jsonl",
+		userLine("s", "10:00:00", "one")+forked+
+			contextLine("s", "10:00:02", "r2", 1, 2, 3)+
+			sidechain(contextLine("s", "10:00:03", "r3", 9000, 0, 0))+
+			userLine("s", "10:01:00", "two")+
+			// One streamed reply: the merged usage counts.
+			contextLine("s", "10:01:01", "r4", 5, 100, 0)+contextLine("s", "10:01:02", "r4", 5, 0, 50)+
+			userLine("s", "10:02:00", "three"))
+	// Some subagent records lack the sidechain flag. This one also repeats a reply of its parent.
+	write(t, root, "projects/p/s/subagents/agent-1.jsonl", sidechain(forked)+contextLine("s", "10:02:01", "r5", 8000, 0, 0))
+	rep, _ := Analyze(root, time.Time{})
+	steps := flowOf(t, rep, "s").Steps
+	for i, want := range []int64{321, 155, 0} {
+		if steps[i].Context != want {
+			t.Errorf("step %d: context %d, want %d", i+1, steps[i].Context, want)
+		}
+	}
+	if steps[2].Total != 8001 || rep.Recent[2].Context != 321 {
+		t.Fatalf("%+v", rep.Recent)
+	}
+}
+
+func TestCompactions(t *testing.T) {
+	root := t.TempDir()
+	old := strings.ReplaceAll(compactLine("c0", "s", "10:00:00"), "12-20", "11-01")
+	body := func(s string) string {
+		return old + compactLine("c1", s, "09:00:00") + // before the first step
+			uuidLine("u1", s, "10:00:00", "one") + compactLine("c2", s, "10:00:00") + compactLine("c3", s, "10:00:30") +
+			uuidLine("u2", s, "10:01:00", "two") + sidechain(compactLine("c4", s, "10:01:30")) +
+			uuidLine("u3", s, "10:02:00", "three") + compactLine("c5", s, "10:02:30")
+	}
+	write(t, root, "projects/p/s.jsonl", body("s"))
+	write(t, root, "projects/p/copy.jsonl", body("copy"))
+	write(t, root, "projects/p/s/subagents/agent-1.jsonl", compactLine("c6", "s", "10:01:40"))
+	rep, _ := Analyze(root, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	if rep.Prompts != 3 {
+		t.Fatalf("%d prompts", rep.Prompts)
+	}
+	for i, want := range []int{1, 0, 2} { // newest first
+		if got := rep.Recent[i].Compactions; got != want {
+			t.Errorf("%s: %d compactions, want %d", rep.Recent[i].Text, got, want)
+		}
+	}
+
+	root = t.TempDir()
+	write(t, root, "projects/p/s.jsonl", strings.ReplaceAll(userLine("s", "10:00:00", "old"), "12-20", "11-01")+old)
+	rep, _ = Analyze(root, time.Time{})
+	if rep.Recent[0].Compactions != 1 {
+		t.Fatalf("without a window: %+v", rep.Recent)
+	}
+}
+
+func TestLargeContextTotals(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "projects/p/s.jsonl",
+		contextLine("s", "09:00:00", "r0", 0, 0, largeContext)+ // before any step still counts
+			userLine("s", "10:00:00", "one")+
+			contextLine("s", "10:00:01", "r1", 1, largeContext-2, 0)+
+			contextLine("s", "10:00:02", "r2", 1, 1, largeContext-2)+
+			sidechain(contextLine("s", "10:00:03", "r3", largeContext, 0, 0)))
+	write(t, root, "projects/p/s/subagents/agent-1.jsonl", contextLine("s", "10:00:04", "r4", largeContext, 0, 0))
+	rep, _ := Analyze(root, time.Time{})
+	if rep.LargeContextReplies != 2 || rep.LargeContextTokens != 2*(largeContext+1) || rep.LargeContextThreshold != largeContext {
+		t.Fatalf("%d replies, %d tokens, threshold %d", rep.LargeContextReplies, rep.LargeContextTokens, rep.LargeContextThreshold)
+	}
+}
+
+func TestFlowsFillUpWithLightSessions(t *testing.T) {
+	root := t.TempDir()
+	// The light sessions use more in total than the heavy one, but none of their steps is heavy.
+	for i := range maxFlows + 2 {
+		s := fmt.Sprintf("s%02d", i)
+		var b strings.Builder
+		for j := range 10 + i {
+			b.WriteString(userLine(s, clock(j), "p") + replyLine(s, clock(j), fmt.Sprint(s, "-", j), 10))
+		}
+		write(t, root, "projects/p/"+s+".jsonl", b.String())
+	}
+	write(t, root, "projects/p/heavy.jsonl", userLine("heavy", "10:00:00", "big")+replyLine("heavy", "10:00:01", "h", 50))
+	rep, _ := Analyze(root, time.Time{})
+	if len(rep.Flows) != maxFlows || rep.HeavySessions != 1 {
+		t.Fatalf("%d flows, %d heavy", len(rep.Flows), rep.HeavySessions)
+	}
+	first, second, last := rep.Flows[0].SessionID, rep.Flows[1].SessionID, rep.Flows[maxFlows-1].SessionID
+	if first != "heavy" || second != "s21" || last != "s03" {
+		t.Fatalf("order: %s, %s … %s", first, second, last)
+	}
+}

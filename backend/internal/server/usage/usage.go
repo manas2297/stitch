@@ -34,6 +34,9 @@ const (
 	heavyRatio      = 3
 	veryHeavyRatio  = 10
 	minRatedPrompts = 5
+
+	// Tokens of context from which a reply counts as having a large one.
+	largeContext = 200_000
 )
 
 // Tokens is a token count split the way the Anthropic API reports it.
@@ -67,6 +70,10 @@ type Prompt struct {
 	Level   string `json:"level,omitempty"` // "heavy", "veryHeavy" or empty
 	// A slash or shell command that started a turn. Only session flows contain these.
 	Command bool `json:"command,omitempty"`
+	// Largest context of a main-thread reply after this step.
+	Context int64 `json:"context,omitempty"`
+	// Times the conversation was compacted between this step and the next one in its session.
+	Compactions int `json:"compactions,omitempty"`
 
 	// Every session holding a copy of this prompt: replies in any of them can belong to it.
 	sessions []string
@@ -144,6 +151,11 @@ type Report struct {
 	// Sessions with a heavy step, before the maxFlows cap, and how many of those opened a PR.
 	HeavySessions   int `json:"heavySessionCount"`
 	HeavySessionPRs int `json:"heavySessionPRCount"`
+
+	// Main-thread replies with a context of at least the threshold, and the tokens they used.
+	LargeContextTokens    int64 `json:"largeContextTokens"`
+	LargeContextReplies   int   `json:"largeContextReplies"`
+	LargeContextThreshold int64 `json:"largeContextThreshold"`
 }
 
 type line struct {
@@ -195,6 +207,9 @@ type aggregator struct {
 	// Position in replies by message and request id. A streamed assistant reply is logged several
 	// times with the same ids and growing usage, and counts once.
 	replyAt map[string]int
+	// Compactions of a main thread, each once, with their position by record uuid.
+	compactions  []compaction
+	compactionAt map[string]int
 	// Pull requests by session and URL.
 	links map[string]map[string]PR
 	// The first link to each URL, over every session.
@@ -246,6 +261,17 @@ type reply struct {
 	project string
 	model   string
 	tok     Tokens
+	// In the main conversation. A subagent has a context of its own.
+	main bool
+}
+
+// context is the size of the conversation a reply was given.
+func (r reply) context() int64 { return r.tok.Input + r.tok.CacheCreation + r.tok.CacheRead }
+
+type compaction struct {
+	uuid    string
+	t       time.Time
+	session string
 }
 
 // dayKey is the calendar day in the machine's timezone: Stitch runs locally, so that is the user's day.
@@ -279,11 +305,12 @@ func Analyze(root string, since time.Time) (*Report, error) {
 		day: map[string]*Bucket{}, model: map[string]*Bucket{},
 		project: map[string]*Bucket{}, session: map[string]*Bucket{},
 		prompts: promptSet{at: map[string]int{}}, commands: promptSet{at: map[string]int{}},
-		replyAt: map[string]int{}, links: map[string]map[string]PR{}, firstLink: map[string]prLink{},
+		replyAt: map[string]int{}, compactionAt: map[string]int{}, links: map[string]map[string]PR{}, firstLink: map[string]prLink{},
 		ownTitles: map[string]titles{}, copiedTitles: map[string]titles{},
 		stepsIn: map[string][]*Prompt{}, shared: map[string]int{}, unattributed: map[string]int64{},
 	}
 	a.rep.Since = since
+	a.rep.LargeContextThreshold = largeContext
 	files, err := filepath.Glob(filepath.Join(root, "projects", "*", "*.jsonl"))
 	if err != nil {
 		return nil, err
@@ -346,7 +373,7 @@ func Analyze(root string, since time.Time) (*Report, error) {
 // subfolder still counts as one project. A subagent belongs to its parent session's project.
 func projectOf(path string, t *fileRecords, byPath map[string]*fileRecords, since time.Time) string {
 	dir := filepath.Dir(path)
-	if filepath.Base(dir) == "subagents" {
+	if isSubagentFile(path) {
 		parentPath := filepath.Dir(dir) + ".jsonl"
 		parent, ok := byPath[parentPath]
 		if !ok {
@@ -365,15 +392,19 @@ func projectOf(path string, t *fileRecords, byPath map[string]*fileRecords, sinc
 	return filepath.Base(dir)
 }
 
+func isSubagentFile(path string) bool { return filepath.Base(filepath.Dir(path)) == "subagents" }
+
 // fileRecords is what one file contributes, before records repeated across files are dropped.
 type fileRecords struct {
 	session, cwd string
+	subagent     bool
 
-	prompts  []promptRecord
-	replies  []reply
-	commands []promptRecord
-	links    []prLink
-	titles   map[string]titles // by session
+	prompts     []promptRecord
+	replies     []reply
+	commands    []promptRecord
+	compactions []compaction
+	links       []prLink
+	titles      map[string]titles // by session
 	// The last command has neither produced output nor been answered yet.
 	commandOpen bool
 	skipped     int
@@ -430,7 +461,8 @@ func parseLinks(path string) *fileRecords {
 }
 
 func newFileRecords(path string) *fileRecords {
-	return &fileRecords{session: strings.TrimSuffix(filepath.Base(path), ".jsonl"), titles: map[string]titles{}}
+	return &fileRecords{session: strings.TrimSuffix(filepath.Base(path), ".jsonl"), subagent: isSubagentFile(path),
+		titles: map[string]titles{}}
 }
 
 // eachLine calls fn for every line of a file and reports whether all of it could be read. A file that
@@ -492,10 +524,14 @@ func (t *fileRecords) handle(b []byte, since time.Time) {
 	if !since.IsZero() && l.Timestamp.Before(since) {
 		return
 	}
+	main := !l.IsSidechain && !t.subagent
 	switch l.Type {
 	case "system":
-		if l.Subtype == "local_command" {
+		switch {
+		case l.Subtype == "local_command":
 			t.dropOpenCommand()
+		case l.Subtype == "compact_boundary" && main:
+			t.compactions = append(t.compactions, compaction{l.UUID, l.Timestamp, session})
 		}
 	case "assistant":
 		u := l.Message.Usage
@@ -508,7 +544,7 @@ func (t *fileRecords) handle(b []byte, since time.Time) {
 		}
 		t.commandOpen = false
 		t.replies = append(t.replies, reply{key: key, t: l.Timestamp, session: session, model: l.Message.Model,
-			tok: Tokens{u.In, u.Out, u.Create, u.Read}})
+			tok: Tokens{u.In, u.Out, u.Create, u.Read}, main: main})
 	case "user":
 		if l.IsMeta || l.IsSidechain || l.IsCompactSummary || (l.Origin.Kind != "" && l.Origin.Kind != "human") {
 			return
@@ -579,8 +615,19 @@ func (a *aggregator) merge(t *fileRecords, project string) {
 		// Usage only grows while a reply streams: keep the per-field max.
 		cur.tok = Tokens{max(cur.tok.Input, r.tok.Input), max(cur.tok.Output, r.tok.Output),
 			max(cur.tok.CacheCreation, r.tok.CacheCreation), max(cur.tok.CacheRead, r.tok.CacheRead)}
+		// A subagent can start from a copy of its parent's replies, which stay the parent's.
+		cur.main = cur.main || r.main
 		if r.t.Before(cur.t) {
 			cur.t, cur.session, cur.project = r.t, r.session, r.project
+		}
+	}
+	for _, c := range t.compactions {
+		i, seen := a.compactionAt[c.uuid]
+		if !seen || c.uuid == "" {
+			a.compactionAt[c.uuid] = len(a.compactions)
+			a.compactions = append(a.compactions, c)
+		} else if c.t.Before(a.compactions[i].t) {
+			a.compactions[i] = c
 		}
 	}
 	for _, p := range t.prompts {
@@ -777,7 +824,17 @@ func (a *aggregator) title(id string) string {
 	return cmp.Or(a.ownTitles[id].best(), a.copiedTitles[id].best())
 }
 
-// attribute credits each reply to the latest prompt or command in its session at or before it.
+// stepAt is the latest prompt or command of a session at or before t, or nil.
+func (a *aggregator) stepAt(session string, t time.Time) *Prompt {
+	steps := a.stepsIn[session]
+	i := sort.Search(len(steps), func(i int) bool { return !steps[i].Time.After(t) })
+	if i == len(steps) {
+		return nil
+	}
+	return steps[i]
+}
+
+// attribute credits each reply and compaction to the latest step in its session at or before it.
 // Prompts must be sorted newest first.
 func (a *aggregator) attribute() {
 	for _, set := range []*promptSet{&a.prompts, &a.commands} {
@@ -800,14 +857,21 @@ func (a *aggregator) attribute() {
 		}
 	}
 	for _, r := range a.replies {
-		steps := a.stepsIn[r.session]
-		i := sort.Search(len(steps), func(i int) bool { return !steps[i].Time.After(r.t) })
-		if i == len(steps) {
+		step := a.stepAt(r.session, r.t)
+		if step == nil {
 			a.unattributed[r.session] += r.tok.Total()
 			continue
 		}
-		steps[i].Tokens.add(r.tok)
-		steps[i].Replies++
+		step.Tokens.add(r.tok)
+		step.Replies++
+		if r.main {
+			step.Context = max(step.Context, r.context())
+		}
+	}
+	for _, c := range a.compactions {
+		if step := a.stepAt(c.session, c.t); step != nil {
+			step.Compactions++
+		}
 	}
 	for _, p := range a.steps {
 		p.Total = p.Tokens.Total()
@@ -870,27 +934,23 @@ func (a *aggregator) ratePrompts() {
 	}
 }
 
-// buildFlows turns sessions into chains of steps, most heavy spend first. It needs attributed and
+// buildFlows turns sessions into chains of steps, most heavy spend first, then most spend. It needs attributed and
 // rated steps, and labelled sessions.
 func (a *aggregator) buildFlows() {
 	own := map[string][]Prompt{}
 	for _, p := range slices.Backward(a.steps) {
 		own[p.SessionID] = append(own[p.SessionID], *p)
 	}
-	flows, heavy := []Flow{}, []Flow{}
+	flows := []Flow{}
 	for id, steps := range own {
 		f := a.flow(id, steps)
 		flows = append(flows, f)
 		if f.HeavySteps > 0 {
-			heavy = append(heavy, f)
+			a.rep.HeavySessions++
 			if slices.ContainsFunc(f.PRs, func(pr PR) bool { return !pr.OpenedElsewhere }) {
 				a.rep.HeavySessionPRs++
 			}
 		}
-	}
-	a.rep.HeavySessions = len(heavy)
-	if len(heavy) > 0 {
-		flows = heavy
 	}
 	slices.SortFunc(flows, func(x, y Flow) int {
 		return cmp.Or(cmp.Compare(y.HeavyTokens, x.HeavyTokens), cmp.Compare(y.Total, x.Total),
@@ -945,6 +1005,10 @@ func (a *aggregator) finish() *Report {
 	for _, r := range a.replies {
 		a.rep.Totals.add(r.tok)
 		a.rep.Messages++
+		if r.main && r.context() >= largeContext {
+			a.rep.LargeContextTokens += r.tok.Total()
+			a.rep.LargeContextReplies++
+		}
 		for _, b := range []*Bucket{
 			bucket(a.day, dayKey(r.t)), bucket(a.model, r.model),
 			bucket(a.project, r.project), bucket(a.session, r.session),
