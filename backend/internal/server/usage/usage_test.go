@@ -534,6 +534,20 @@ func TestForkSharesStepsWithTheOriginal(t *testing.T) {
 	}
 }
 
+func TestForkKeepingTheOriginalSessionID(t *testing.T) {
+	root := t.TempDir()
+	shared := uuidLine("u1", "z", "10:00:00", "one") + replyLine("z", "10:00:01", "r1", 1)
+	write(t, root, "projects/p/z.jsonl", shared)
+	write(t, root, "projects/p/b.jsonl", shared+uuidLine("u2", "b", "10:02:00", "own")+replyLine("b", "10:02:01", "r2", 40))
+	rep, _ := Analyze(root, time.Time{})
+	if f := flowOf(t, rep, "z"); f.Total != 1 || f.SharedSteps != 0 {
+		t.Errorf("original %+v", f)
+	}
+	if f := flowOf(t, rep, "b"); f.Total != 40 || f.SharedSteps != 1 || len(f.Steps) != 1 {
+		t.Errorf("fork %+v", f)
+	}
+}
+
 func TestFlowPullRequests(t *testing.T) {
 	const day = "2026-12-20T"
 	const one, two = "https://github.com/o/r/pull/7", "https://github.com/o/other/pull/7"

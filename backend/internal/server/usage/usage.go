@@ -70,6 +70,9 @@ type Prompt struct {
 
 	// Every session holding a copy of this prompt: replies in any of them can belong to it.
 	sessions []string
+	// Every session whose transcript file holds a copy. Copied records usually keep the original's
+	// session id, so only the file shows that a fork shares them.
+	files []string
 }
 
 type Bucket struct {
@@ -203,6 +206,8 @@ type aggregator struct {
 	steps []*Prompt
 	// The same order per session, including steps copied from another session.
 	stepsIn map[string][]*Prompt
+	// Steps a session or its file holds that belong to another session.
+	shared map[string]int
 	// Tokens used in a session before its first step in the window.
 	unattributed map[string]int64
 }
@@ -221,14 +226,17 @@ func (s *promptSet) add(p promptRecord) {
 		s.items = append(s.items, p.Prompt)
 		return
 	}
-	sessions := s.items[i].sessions
+	sessions, files := s.items[i].sessions, s.items[i].files
 	if !slices.Contains(sessions, p.SessionID) {
 		sessions = append(sessions, p.SessionID)
+	}
+	if !slices.Contains(files, p.files[0]) {
+		files = append(files, p.files[0])
 	}
 	if p.Time.Before(s.items[i].Time) {
 		s.items[i] = p.Prompt
 	}
-	s.items[i].sessions = sessions
+	s.items[i].sessions, s.items[i].files = sessions, files
 }
 
 type reply struct {
@@ -273,7 +281,7 @@ func Analyze(root string, since time.Time) (*Report, error) {
 		prompts: promptSet{at: map[string]int{}}, commands: promptSet{at: map[string]int{}},
 		replyAt: map[string]int{}, links: map[string]map[string]PR{}, firstLink: map[string]prLink{},
 		ownTitles: map[string]titles{}, copiedTitles: map[string]titles{},
-		stepsIn: map[string][]*Prompt{}, unattributed: map[string]int64{},
+		stepsIn: map[string][]*Prompt{}, shared: map[string]int{}, unattributed: map[string]int64{},
 	}
 	a.rep.Since = since
 	files, err := filepath.Glob(filepath.Join(root, "projects", "*", "*.jsonl"))
@@ -576,11 +584,11 @@ func (a *aggregator) merge(t *fileRecords, project string) {
 		}
 	}
 	for _, p := range t.prompts {
-		p.Project = project
+		p.Project, p.files = project, []string{t.session}
 		a.prompts.add(p)
 	}
 	for _, c := range t.commands {
-		c.Project = project
+		c.Project, c.files = project, []string{t.session}
 		a.commands.add(c)
 	}
 }
@@ -781,6 +789,14 @@ func (a *aggregator) attribute() {
 	for _, p := range a.steps {
 		for _, s := range p.sessions {
 			a.stepsIn[s] = append(a.stepsIn[s], p)
+			if s != p.SessionID {
+				a.shared[s]++
+			}
+		}
+		for _, f := range p.files {
+			if !slices.Contains(p.sessions, f) {
+				a.shared[f]++
+			}
 		}
 	}
 	for _, r := range a.replies {
@@ -886,7 +902,7 @@ func (a *aggregator) buildFlows() {
 // flow describes one session from its own steps, oldest first.
 func (a *aggregator) flow(id string, steps []Prompt) Flow {
 	f := Flow{SessionID: id, Project: steps[0].Project, Title: cmp.Or(a.title(id), sessionTitle(steps[0].Text)),
-		UnattributedTokens: a.unattributed[id], PRs: []PR{}}
+		UnattributedTokens: a.unattributed[id], SharedSteps: a.shared[id], PRs: []PR{}}
 	if b := a.session[id]; b != nil {
 		f.Project = b.Project
 		// An untitled session that only holds commands keeps its first step as the title.
@@ -901,11 +917,6 @@ func (a *aggregator) flow(id string, steps []Prompt) Flow {
 		}
 		if i < omitted {
 			f.OmittedTokens += p.Total
-		}
-	}
-	for _, p := range a.stepsIn[id] {
-		if p.SessionID != id {
-			f.SharedSteps++
 		}
 	}
 	for _, pr := range a.links[id] {
