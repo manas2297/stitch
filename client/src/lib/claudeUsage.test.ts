@@ -186,16 +186,22 @@ test('contextHeadline', () => {
     [[300_000, 60_000], 'Shrank from 300K to 60K tokens'],
     [[100_000, 104_000, 95_000], 'Stayed around 95K tokens'],
     [[54_000, 881_000, 59_000], 'Grew from 54K to 881K tokens, then fell to 59K'],
-    [[500_000, 60_000, 510_000], 'Started at 500K tokens and ended at 510K'],
+    [[500_000, 300_000, 510_000], 'Started at 500K tokens and ended at 510K'],
+    [[500_000, 60_000, 510_000], 'Dropped from 500K to 60K tokens, then grew to 510K'],
+    [[881_000, 54_000, 700_000], 'Dropped from 881K to 54K tokens, then grew to 700K'],
+    [[881_000, 500_000, 700_000], 'Shrank from 881K to 700K tokens'],
   ];
-  for (const [sizes, want] of cases) assert.equal(contextHeadline(contexts(...sizes)), want);
-  assert.equal(contextHeadline([{}]), 'No context size recorded');
+  for (const [sizes, want] of cases) {
+    assert.equal(contextHeadline(flow({ steps: contexts(...sizes) })), want);
+    assert.equal(contextHeadline(flow({ steps: contexts(...sizes), omittedSteps: 3 })), `${want} in the steps shown`);
+  }
+  assert.equal(contextHeadline(flow({ steps: [{} as UsagePrompt] })), 'No context size recorded');
 });
 
 test('insights: large context', () => {
   const large = (tokens: number, o = {}) => usageInsights(report({ total: 1000, largeContextTokens: tokens, ...o }), []);
   assert.deepEqual([99, 100, 299, 300].map((n) => large(n)[0]?.level), [undefined, 'info', 'info', 'warn']);
-  assert.equal(large(450)[0].title, '45% of tokens were used with over 200K of context');
+  assert.equal(large(450)[0].title, '45% of tokens were used with 200K of context or more');
 
   const small = flow({ sessionId: 'small', steps: contexts(150_000) });
   const known = large(450, { sessionFlows: [small, flow({ sessionId: 'big', title: 'Big one', steps: contexts(5, 420_000) })] })[0];
@@ -226,7 +232,7 @@ test('insights: warnings first, then a fixed order', () => {
     }),
     days,
   );
-  const order = [/of context$/, /^One session/, /^Cache/, /^Usage is/, /^Busiest/, /^1 prompt used/, /^1 of 2/, /^Most usage/, /handles/, /per prompt/, /transcript/];
+  const order = [/of context or more$/, /^One session/, /^Cache/, /^Usage is/, /^Busiest/, /^1 prompt used/, /^1 of 2/, /^Most usage/, /handles/, /per prompt/, /transcript/];
   assert.equal(got.length, order.length);
   order.forEach((re, i) => assert.match(got[i], re));
 });

@@ -42,8 +42,9 @@ export default function ContextChart({ flow, threshold }: { flow: SessionFlow; t
   return (
     <div className="flex flex-col gap-4">
       <div>
-        <div className="text-lg font-bold tracking-tight">{contextHeadline(flow.steps)}</div>
+        <div className="text-lg font-bold tracking-tight">{contextHeadline(flow)}</div>
         <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {flow.omittedSteps > 0 && (max > 0 || compactions > 0) && <span>In the steps shown:</span>}
           {max > 0 && steps.length > 1 && (
             <span>
               Largest at step {peak.number}: {formatTokens(max)}
@@ -77,9 +78,10 @@ export default function ContextChart({ flow, threshold }: { flow: SessionFlow; t
           >
             {open && (
               <div
-                className="bg-popover text-popover-foreground pointer-events-none absolute -top-1 z-10 w-max max-w-[min(18rem,100%)] rounded-md border px-2.5 py-1.5 text-xs shadow-md"
-                // Shifting by its own share of the width keeps it inside the chart.
-                style={{ left: `${position(active)}%`, transform: `translate(-${position(active)}%, -100%)` }}
+                className="bg-popover text-popover-foreground pointer-events-none absolute top-full z-10 mt-1 w-max max-w-[min(18rem,100%)] rounded-md border px-2.5 py-1.5 text-xs shadow-md"
+                // Below the chart, so it hides neither the headline nor a bar. Shifting by its own share of
+                // the width keeps it inside the chart.
+                style={{ left: `${position(active)}%`, transform: `translateX(-${position(active)}%)` }}
               >
                 <div className="font-semibold">Step {step.number}</div>
                 <div className="truncate">{step.text}</div>

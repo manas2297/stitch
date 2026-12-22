@@ -141,17 +141,25 @@ export const flowTitle = (flow: SessionFlow): string => flow.title || flow.sessi
 export const clampIndex = (i: number, length: number): number => Math.max(0, Math.min(i, length - 1));
 
 /** One sentence on how the context changed over a session's steps. */
-export function contextHeadline(steps: Pick<UsagePrompt, 'context'>[]): string {
+export function contextHeadline({ steps, omittedSteps }: Pick<SessionFlow, 'steps' | 'omittedSteps'>): string {
+  return contextChange(steps) + (omittedSteps > 0 ? ' in the steps shown' : '');
+}
+
+function contextChange(steps: UsagePrompt[]): string {
   const sizes = steps.map((s) => s.context ?? 0).filter((n) => n > 0);
   if (sizes.length === 0) return 'No context size recorded';
   const first = sizes[0];
   const last = sizes[sizes.length - 1];
   const peak = Math.max(...sizes);
+  const low = Math.min(...sizes);
   const similar = (a: number, b: number) => Math.abs(a - b) <= 0.1 * Math.max(a, b);
   if (sizes.length === 1) return `Reached ${formatTokens(first)} tokens`;
-  if (similar(peak, Math.min(...sizes))) return `Stayed around ${formatTokens(last)} tokens`;
+  if (similar(peak, low)) return `Stayed around ${formatTokens(last)} tokens`;
   if (!similar(peak, Math.max(first, last))) {
     return `Grew from ${formatTokens(first)} to ${formatTokens(peak)} tokens, then fell to ${formatTokens(last)}`;
+  }
+  if (low <= Math.min(first, last) / 2) {
+    return `Dropped from ${formatTokens(first)} to ${formatTokens(low)} tokens, then grew to ${formatTokens(last)}`;
   }
   if (similar(first, last)) return `Started at ${formatTokens(first)} tokens and ended at ${formatTokens(last)}`;
   return `${last > first ? 'Grew' : 'Shrank'} from ${formatTokens(first)} to ${formatTokens(last)} tokens`;
@@ -278,7 +286,7 @@ export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] 
     const top = largestContext(report);
     out.push({
       level: largeShare >= 0.3 ? 'warn' : 'info',
-      title: `${pct(largeShare)} of tokens were used with over ${formatTokens(report.largeContextThreshold)} of context`,
+      title: `${pct(largeShare)} of tokens were used with ${formatTokens(report.largeContextThreshold)} of context or more`,
       detail: `Every reply resends the conversation so far. A fresh session per task, or /compact, keeps the context smaller.${
         top ? ` “${flowTitle(top.flow)}” reached ${formatTokens(top.context)}.` : ''
       }`,
