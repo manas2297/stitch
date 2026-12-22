@@ -51,8 +51,8 @@ const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  loadRepos: async () => {
-    set({ isLoadingRepos: true });
+  loadRepos: async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) set({ isLoadingRepos: true });
     try {
       const res = await apiFetch('/api/repos');
       const data = await res.json();

@@ -11,10 +11,15 @@ import (
 )
 
 const (
-	visibilityTTL         = 10 * time.Minute
+	visibilityTTL = 10 * time.Minute
+	// visibilityFailTTL is how long a failed lookup suppresses retries (gh offline, unauthenticated, timeout).
+	visibilityFailTTL     = time.Minute
 	visibilityListTimeout = 30 * time.Second
 	visibilitySlugTimeout = 10 * time.Second
-	// maxLazyLookups bounds per-slug `gh api` calls for repos outside the user's own list per request.
+	// visibilityWait is how long a request waits for an in-flight refresh before serving what it has.
+	visibilityWait = 1500 * time.Millisecond
+	// maxLazyLookups bounds per-slug `gh api` calls per refresh for repos not found in any owner list.
+	// Slugs skipped by the cap stay uncached and are picked up by the next refresh, in input order.
 	maxLazyLookups = 15
 )
 
@@ -26,23 +31,33 @@ type visibilityEntry struct {
 	at      time.Time
 }
 
-// visibilityCache resolves public/private for GitHub repos without one network call per repo:
-// a single `gh repo list` covers the user's own repos, and the rest are looked up lazily.
-type visibilityCache struct {
-	run func(command string, d time.Duration) shell.Result
-	now func() time.Time
+type ownerEntry struct {
+	at time.Time
+	ok bool
+}
 
-	refreshMu sync.Mutex // serialises gh calls so concurrent requests don't stampede
-	mu        sync.Mutex
-	listAt    time.Time
-	list      map[string]bool
-	slugs     map[string]visibilityEntry
+// visibilityCache resolves public/private for GitHub repos without blocking requests on gh: Resolve serves
+// cached values, and a single background refresh (single-flight) fills in whatever is missing or stale.
+// Lookups use `gh repo list` for the user and once per distinct owner, with per-slug `gh api` as a capped fallback.
+type visibilityCache struct {
+	run  func(command string, d time.Duration) shell.Result
+	now  func() time.Time
+	wait time.Duration // max time Resolve waits for an in-flight refresh
+
+	mu       sync.Mutex // guards the fields below; never held across gh calls
+	inflight chan struct{}
+	listAt   time.Time
+	listOK   bool
+	list     map[string]bool
+	owners   map[string]ownerEntry
+	slugs    map[string]visibilityEntry
 }
 
 func newVisibilityCache() *visibilityCache {
 	return &visibilityCache{
-		run: func(command string, d time.Duration) shell.Result { return shell.RunCmdTimeout(command, "", d) },
-		now: time.Now,
+		run:  func(command string, d time.Duration) shell.Result { return shell.RunCmdTimeout(command, "", d) },
+		now:  time.Now,
+		wait: visibilityWait,
 	}
 }
 
@@ -78,65 +93,182 @@ func parseRepoList(out string) (map[string]bool, bool) {
 	return m, true
 }
 
-func (c *visibilityCache) refreshList() {
-	c.mu.Lock()
-	fresh := c.list != nil && c.now().Sub(c.listAt) < visibilityTTL
-	c.mu.Unlock()
-	if fresh {
-		return
-	}
-	res := c.run("gh repo list --limit 300 --json nameWithOwner,isPrivate", visibilityListTimeout)
-	var parsed map[string]bool
-	ok := false
-	if res.Success {
-		parsed, ok = parseRepoList(res.Stdout)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if ok {
-		c.list = parsed
-	}
-	// On failure keep the stale list, but stamp the attempt so offline doesn't retry on every request.
-	c.listAt = c.now()
-	if c.list == nil {
-		c.list = map[string]bool{}
-	}
+func validOwner(owner string) bool {
+	return validSlug(owner+"/x") && !strings.HasPrefix(owner, "-") && owner != "." && owner != ".."
 }
 
-// Resolve returns slug(lowercase) -> private for every slug it could determine; unknown slugs are omitted.
+func (c *visibilityCache) listFresh() bool {
+	ttl := visibilityTTL
+	if !c.listOK {
+		ttl = visibilityFailTTL
+	}
+	return c.list != nil && c.now().Sub(c.listAt) < ttl
+}
+
+func (c *visibilityCache) ownerFresh(owner string) bool {
+	e, ok := c.owners[owner]
+	if !ok {
+		return false
+	}
+	ttl := visibilityTTL
+	if !e.ok {
+		ttl = visibilityFailTTL
+	}
+	return c.now().Sub(e.at) < ttl
+}
+
+func (c *visibilityCache) slugFresh(e visibilityEntry) bool {
+	ttl := visibilityTTL
+	if !e.known {
+		ttl = visibilityFailTTL
+	}
+	return c.now().Sub(e.at) < ttl
+}
+
+// lookup returns the best cached answer for slug (stale values included). Caller holds c.mu.
+func (c *visibilityCache) lookup(slug string) (priv, known, fresh bool) {
+	if p, ok := c.list[slug]; ok {
+		return p, true, true
+	}
+	e, ok := c.slugs[slug]
+	if !ok {
+		return false, false, false
+	}
+	return e.private, e.known, c.slugFresh(e)
+}
+
+// Resolve returns slug(lowercase) -> private for every slug it knows; unknown slugs are omitted.
+// It never blocks longer than c.wait: stale or missing values trigger one background refresh.
 func (c *visibilityCache) Resolve(slugs []string) map[string]bool {
-	c.refreshMu.Lock()
-	defer c.refreshMu.Unlock()
-	c.refreshList()
+	valid := make([]string, 0, len(slugs))
+	for _, raw := range slugs {
+		if s := strings.ToLower(raw); validSlug(s) {
+			valid = append(valid, s)
+		}
+	}
+	c.mu.Lock()
+	need := !c.listFresh()
+	for _, s := range valid {
+		if _, _, fresh := c.lookup(s); !fresh {
+			need = true
+			break
+		}
+	}
+	if need && c.inflight == nil {
+		c.inflight = make(chan struct{})
+		go c.refresh(valid, c.inflight)
+	}
+	wait := c.inflight
+	c.mu.Unlock()
+
+	if wait != nil {
+		select {
+		case <-wait:
+		case <-time.After(c.wait):
+		}
+	}
 
 	out := map[string]bool{}
-	lazy := 0
-	for _, raw := range slugs {
-		slug := strings.ToLower(raw)
-		if !validSlug(slug) {
-			continue
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range valid {
+		if priv, known, _ := c.lookup(s); known {
+			out[s] = priv
 		}
+	}
+	return out
+}
+
+func (c *visibilityCache) refresh(slugs []string, done chan struct{}) {
+	defer func() {
 		c.mu.Lock()
-		priv, inList := c.list[slug]
-		entry, cached := c.slugs[slug]
+		c.inflight = nil
 		c.mu.Unlock()
-		if inList {
-			out[slug] = priv
-			continue
-		}
-		if cached && c.now().Sub(entry.at) < visibilityTTL {
-			if entry.known {
-				out[slug] = entry.private
+		close(done)
+	}()
+
+	c.mu.Lock()
+	doList := !c.listFresh()
+	c.mu.Unlock()
+
+	merged := map[string]bool{}
+	listOK := false
+	if doList {
+		if res := c.run("gh repo list --limit 300 --json nameWithOwner,isPrivate", visibilityListTimeout); res.Success {
+			if m, ok := parseRepoList(res.Stdout); ok {
+				merged, listOK = m, true
 			}
+		}
+	}
+
+	// One `gh repo list <owner>` per distinct owner that still has unresolved slugs (covers org repos).
+	var owners []string
+	seen := map[string]bool{}
+	c.mu.Lock()
+	for _, s := range slugs {
+		if _, inList := c.list[s]; inList {
 			continue
 		}
-		if lazy >= maxLazyLookups {
-			if cached && entry.known {
-				out[slug] = entry.private // stale beats nothing
+		if _, inNew := merged[s]; inNew {
+			continue
+		}
+		owner := strings.SplitN(s, "/", 2)[0]
+		if seen[owner] || !validOwner(owner) || c.ownerFresh(owner) {
+			continue
+		}
+		seen[owner] = true
+		owners = append(owners, owner)
+	}
+	c.mu.Unlock()
+
+	ownerRes := map[string]ownerEntry{}
+	for _, owner := range owners {
+		e := ownerEntry{at: c.now()}
+		if res := c.run("gh repo list "+owner+" --limit 300 --json nameWithOwner,isPrivate", visibilityListTimeout); res.Success {
+			if m, ok := parseRepoList(res.Stdout); ok {
+				e.ok = true
+				for k, v := range m {
+					merged[k] = v
+				}
 			}
+		}
+		ownerRes[owner] = e
+	}
+
+	c.mu.Lock()
+	if c.owners == nil {
+		c.owners = map[string]ownerEntry{}
+	}
+	for o, e := range ownerRes {
+		c.owners[o] = e
+	}
+	next := map[string]bool{}
+	for k, v := range c.list { // keep stale entries; fresh data overlays them
+		next[k] = v
+	}
+	for k, v := range merged {
+		next[k] = v
+	}
+	c.list = next
+	if doList {
+		c.listAt, c.listOK = c.now(), listOK // failure stamps the attempt, retried after visibilityFailTTL
+	}
+	var lazy []string
+	for _, s := range slugs {
+		if _, inList := c.list[s]; inList {
 			continue
 		}
-		lazy++
+		if _, _, fresh := c.lookup(s); fresh {
+			continue
+		}
+		lazy = append(lazy, s)
+		if len(lazy) >= maxLazyLookups {
+			break
+		}
+	}
+	c.mu.Unlock()
+
+	for _, slug := range lazy {
 		res := c.run("gh api repos/"+slug+" --jq .private", visibilitySlugTimeout)
 		e := visibilityEntry{at: c.now()}
 		switch strings.TrimSpace(res.Stdout) {
@@ -145,18 +277,14 @@ func (c *visibilityCache) Resolve(slugs []string) map[string]bool {
 		case "false":
 			e.known = res.Success
 		}
-		if !e.known && cached && entry.known {
-			e = visibilityEntry{known: true, private: entry.private, at: c.now()} // keep stale value on failure
-		}
 		c.mu.Lock()
+		if prev, ok := c.slugs[slug]; ok && !e.known && prev.known {
+			e = visibilityEntry{known: true, private: prev.private, at: c.now()} // keep stale value on failure
+		}
 		if c.slugs == nil {
 			c.slugs = map[string]visibilityEntry{}
 		}
 		c.slugs[slug] = e
 		c.mu.Unlock()
-		if e.known {
-			out[slug] = e.private
-		}
 	}
-	return out
 }
