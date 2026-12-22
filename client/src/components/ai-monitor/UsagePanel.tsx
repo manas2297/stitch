@@ -267,7 +267,7 @@ function UsageBreakdowns({ report }: { report: UsageReport }) {
       <BreakdownCard
         className="lg:col-span-2"
         title="Heaviest sessions"
-        description="Top 10, named by their first prompt in this range"
+        description="Top 10, named by their title or first prompt"
         total={report.total}
         unit="replies"
         items={report.bySession.slice(0, 10).map((b) =>
