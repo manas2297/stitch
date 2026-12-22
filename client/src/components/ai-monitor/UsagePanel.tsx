@@ -107,7 +107,7 @@ function Overview({ data: { report, range }, onOpen }: { data: LoadedUsage; onOp
     <>
       <UsageStats report={report} />
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-5 lg:items-start">
         <div className="flex min-w-0 flex-col gap-6 lg:col-span-3">
           <Card>
             <CardHeader>
@@ -119,6 +119,13 @@ function Overview({ data: { report, range }, onOpen }: { data: LoadedUsage; onOp
             </CardContent>
           </Card>
           <TokenTypes report={report} />
+          <BreakdownCard
+            title="By model"
+            description="Tokens and replies per model"
+            total={report.total}
+            unit="replies"
+            items={report.byModel.map((b) => toItem(b, b.key))}
+          />
         </div>
         <Card className="lg:col-span-2">
           <CardHeader>
@@ -184,17 +191,15 @@ function BreakdownCard({
   items,
   total,
   unit,
-  className,
 }: {
   title: string;
   description: string;
   items: BarItem[];
   total: number;
   unit?: string;
-  className?: string;
 }) {
   return (
-    <Card className={cn('min-w-0', className)}>
+    <Card className="min-w-0">
       <CardHeader>
         <CardTitle>{title}</CardTitle>
         <CardDescription>{description}</CardDescription>
@@ -206,7 +211,6 @@ function BreakdownCard({
   );
 }
 
-/** Sits under the daily chart, where it fills the height the insights card needs. */
 function TokenTypes({ report: { totals, total } }: { report: UsageReport }) {
   const types: [string, number, string][] = [
     ['Cache read', totals.cacheRead, 'Context reused from earlier turns'],
@@ -216,7 +220,6 @@ function TokenTypes({ report: { totals, total } }: { report: UsageReport }) {
   ];
   return (
     <BreakdownCard
-      className="flex-1"
       title="Token types"
       description="What the total is made of"
       total={total}
@@ -228,14 +231,7 @@ function TokenTypes({ report: { totals, total } }: { report: UsageReport }) {
 function UsageBreakdowns({ report, onOpen }: { report: UsageReport; onOpen: (link: ViewLink) => void }) {
   const canOpen = new Set(report.sessionFlows.map((f) => f.sessionId));
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      <BreakdownCard
-        title="By model"
-        description="Tokens and replies per model"
-        total={report.total}
-        unit="replies"
-        items={report.byModel.map((b) => toItem(b, b.key))}
-      />
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 lg:items-start">
       <BreakdownCard
         title="By project"
         description="Top 10, by the folder each session started in"
@@ -244,17 +240,13 @@ function UsageBreakdowns({ report, onOpen }: { report: UsageReport; onOpen: (lin
         items={report.byProject.slice(0, 10).map((b) => toItem(b, <span title={b.key}>{projectName(b.key)}</span>))}
       />
       <BreakdownCard
-        className="lg:col-span-2"
         title="Heaviest sessions"
         description="Top 10, named by their title or first prompt"
         total={report.total}
         unit="replies"
         items={report.bySession.slice(0, 10).map((b) => ({
-          ...toItem(
-            b,
-            <span title={b.title || b.key}>{b.title || b.key.slice(0, 8)}</span>,
-            b.project && <span title={b.project}>{projectName(b.project)}</span>,
-          ),
+          ...toItem(b, b.title || b.key.slice(0, 8), b.project && projectName(b.project)),
+          title: [b.title || b.key, b.project].filter(Boolean).join('\n'),
           onOpen: canOpen.has(b.key) ? () => onOpen({ view: 'sessions', sessionId: b.key }) : undefined,
         }))}
       />

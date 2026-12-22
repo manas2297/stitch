@@ -14,6 +14,8 @@ export interface BarItem {
   extra?: ReactNode;
   /** Second line under the label. */
   sub?: ReactNode;
+  /** Native hover text for the whole row; the click area covers any title set inside it. */
+  title?: string;
   /** Makes the row a button named by its label. */
   onOpen?: () => void;
 }
@@ -41,7 +43,11 @@ export default function BarList({
     <ul className="flex flex-col gap-3">
       {items.map((item) => {
         const row = (
-          <li key={item.key} className={cn('flex flex-col gap-1.5', item.onOpen && 'hover:bg-accent/60 relative -mx-2 -my-1.5 rounded-md px-2 py-1.5')}>
+          <li
+            key={item.key}
+            title={item.title}
+            className={cn('flex flex-col gap-1.5', item.onOpen && 'hover:bg-accent/60 relative -mx-2 -my-1.5 rounded-md px-2 py-1.5')}
+          >
             <div className="flex items-baseline justify-between gap-3 text-sm">
               <span className="flex min-w-0 items-center gap-2">
                 {item.onOpen ? (
