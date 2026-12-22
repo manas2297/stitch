@@ -337,6 +337,7 @@ function StepDetail({
 }) {
   const rows: [string, string][] = [
     ['Tokens', step.level ? `${formatTokens(step.total)} (${formatTimes(step.total / median)} your typical prompt)` : formatTokens(step.total)],
+    ...(step.context ? [['Largest context', formatTokens(step.context)] as [string, string]] : []),
     ['Cache read', formatTokens(step.tokens.cacheRead)],
     ['Cache write', formatTokens(step.tokens.cacheCreation)],
     ['Output', formatTokens(step.tokens.output)],
