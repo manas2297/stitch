@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { cacheHitRate, fillDays, formatTokens, projectName, usageInsights } from './claudeUsage.ts';
+import { cacheHitRate, fillDays, formatShare, formatTimes, formatTokens, projectName, usageInsights } from './claudeUsage.ts';
 import type { UsageBucket, UsageDay, UsageReport } from './claudeUsage.ts';
 
 const tokens = (o = {}) => ({ input: 0, output: 0, cacheCreation: 0, cacheRead: 0, ...o });
@@ -11,7 +11,8 @@ const bucket = (key: string, total: number, o = {}): UsageBucket => ({
 // A report that triggers no insight: no input, prompts, or ranked buckets.
 const report = (o = {}): UsageReport => ({
   exists: true, since: '', totals: tokens(), total: 100, messages: 0, promptCount: 0,
-  byDay: [], byModel: [], byProject: [], bySession: [], recentPrompts: [], skippedLines: 0, ...o,
+  byDay: [], byModel: [], byProject: [], bySession: [], recentPrompts: [], skippedLines: 0,
+  topPrompts: [], medianPromptTokens: 0, heavyPromptCount: 0, heavyPromptTokens: 0, ...o,
 });
 const series = (totals: number[]): UsageDay[] =>
   totals.map((total, i) => ({ date: `2026-01-${String(i + 1).padStart(2, '0')}`, total, output: 0, prompts: 0 }));
@@ -41,6 +42,15 @@ test('formatTokens', () => {
   assert.deepEqual([0, 999, 1500, 216_696_590].map(formatTokens), ['0', '999', '1.5K', '216.7M']);
 });
 
+test('formatShare: small shares are not zero', () => {
+  assert.deepEqual([0, 1, 9, 10, 490, 1000].map((n) => formatShare(n, 1000)), ['0%', '<1%', '<1%', '1%', '49%', '100%']);
+  assert.equal(formatShare(0, 0), '0%');
+});
+
+test('formatTimes', () => {
+  assert.deepEqual([2, 2.54, 70.6].map(formatTimes), ['2×', '2.5×', '71×']);
+});
+
 test('projectName: last segment, or the key itself', () => {
   assert.equal(projectName('/Users/x/code/app/'), 'app');
   assert.equal(projectName('/'), '/');
@@ -60,6 +70,8 @@ test('insights: week on week', () => {
     series(Array.from({ length }, (_, i) => (i >= length - 7 ? last : i >= length - 14 ? prev : 0)));
   assert.deepEqual(titles(report(), weeks(100, 125)), ['Usage is up 25% week on week']);
   assert.deepEqual(titles(report(), weeks(100, 75)), ['Usage is down 25% week on week']);
+  assert.deepEqual(titles(report(), weeks(100, 199)), ['Usage is up 99% week on week']);
+  assert.deepEqual(titles(report(), weeks(100, 200)), ['Usage is 2× the previous week']);
   assert.deepEqual(titles(report(), weeks(100, 124)), []);
   assert.deepEqual(titles(report(), weeks(0, 100)), []);
   assert.deepEqual(titles(report(), weeks(100, 125, 29)), []);
@@ -87,6 +99,14 @@ test('insights: top session, project and model shares', () => {
   assert.deepEqual(titles(report({ bySession: single, byProject: single, byModel: single })), []);
 });
 
+test('insights: heavy prompts', () => {
+  const heavy = (n: number) => report({ heavyPromptCount: n, heavyPromptTokens: 70, medianPromptTokens: 1500 });
+  assert.deepEqual(titles(heavy(6)), ['6 prompts used 70% of your tokens']);
+  assert.match(usageInsights(heavy(6), [])[0].detail, /3× your typical prompt \(1\.5K\)/);
+  assert.deepEqual(titles(heavy(1)), ['1 prompt used 70% of your tokens']);
+  assert.deepEqual(titles(heavy(0)), []);
+});
+
 test('insights: per prompt and skipped lines', () => {
   const got = usageInsights(report({ total: 3000, promptCount: 2, messages: 5, skippedLines: 1 }), []);
   assert.deepEqual(got.map((i) => i.title), ['About 1.5K tokens per prompt', '1 transcript line could not be read']);
@@ -100,11 +120,11 @@ test('insights: fixed order', () => {
   const got = titles(
     report({
       totals: tokens({ input: 1, cacheRead: 9 }), promptCount: 1, messages: 1, skippedLines: 2,
-      byModel: two, byProject: two, bySession: two,
+      heavyPromptCount: 1, heavyPromptTokens: 5, byModel: two, byProject: two, bySession: two,
     }),
     days,
   );
-  const order = [/^Cache/, /^Usage is up/, /^Busiest/, /^One session/, /^Most usage/, /handles/, /per prompt/, /transcript/];
+  const order = [/^Cache/, /^Usage is/, /^Busiest/, /^One session/, /^1 prompt used/, /^Most usage/, /handles/, /per prompt/, /transcript/];
   assert.equal(got.length, order.length);
   order.forEach((re, i) => assert.match(got[i], re));
 });

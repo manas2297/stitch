@@ -25,6 +25,12 @@ export interface UsagePrompt {
   project: string;
   text: string;
   truncated: boolean;
+  /** Usage after this prompt, until the next one in its session. */
+  tokens: Tokens;
+  total: number;
+  replies: number;
+  /** Rated by the backend against the median prompt. */
+  level?: 'heavy' | 'veryHeavy';
 }
 
 export interface UsageReport {
@@ -40,6 +46,11 @@ export interface UsageReport {
   bySession: UsageBucket[];
   recentPrompts: UsagePrompt[];
   skippedLines: number;
+  /** The most expensive prompts, including ones too old for recentPrompts. */
+  topPrompts: UsagePrompt[];
+  medianPromptTokens: number;
+  heavyPromptCount: number;
+  heavyPromptTokens: number;
 }
 
 export interface UsageDay {
@@ -57,6 +68,15 @@ export const SESSION_CAP = 200;
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 
 export const formatTokens = (n: number): string => compact.format(n);
+
+/** Share of a total as a whole percentage; a share too small to round up reads "<1%", not "0%". */
+export function formatShare(part: number, total: number): string {
+  const ratio = total > 0 ? part / total : 0;
+  return ratio > 0 && ratio < 0.01 ? '<1%' : `${Math.round(ratio * 100)}%`;
+}
+
+/** A multiple such as "2.5×", "3×" or "71×". */
+export const formatTimes = (n: number): string => `${n < 10 ? Number(n.toFixed(1)) : Math.round(n)}×`;
 
 /** Last path segment, enough to recognise a project; show the full path in a title. */
 export const projectName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -117,7 +137,10 @@ export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] 
       if (Math.abs(change) >= 0.25) {
         out.push({
           level: 'info',
-          title: `Usage is ${change > 0 ? 'up' : 'down'} ${pct(Math.abs(change))} week on week`,
+          title:
+            last >= 2 * previous
+              ? `Usage is ${formatTimes(last / previous)} the previous week`
+              : `Usage is ${change > 0 ? 'up' : 'down'} ${pct(Math.abs(change))} week on week`,
           detail: `${formatTokens(last)} tokens in the last 7 days, ${formatTokens(previous)} in the 7 before.`,
         });
       }
@@ -143,6 +166,15 @@ export function usageInsights(report: UsageReport, days: UsageDay[]): Insight[] 
       level: 'warn',
       title: `One session used ${pct(session.total / report.total)} of your tokens`,
       detail: `“${session.title || session.key.slice(0, 8)}”. Long sessions resend their history each turn, so a fresh session per task may use less.`,
+    });
+  }
+
+  if (report.heavyPromptCount > 0) {
+    const n = report.heavyPromptCount;
+    out.push({
+      level: 'info',
+      title: `${n} ${n === 1 ? 'prompt' : 'prompts'} used ${formatShare(report.heavyPromptTokens, report.total)} of your tokens`,
+      detail: `${n === 1 ? 'It' : 'Each'} used at least 3× your typical prompt (${formatTokens(report.medianPromptTokens)}). Sort the prompt list by most tokens to see ${n === 1 ? 'it' : 'them'}.`,
     });
   }
 
