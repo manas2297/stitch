@@ -8,6 +8,7 @@
     "dev:client": "vite --config client/vite.config.mjs",
     "build": "cd backend && mkdir -p dist && touch dist/.gitkeep && wails build",
     "build:client": "vite build --config client/vite.config.mjs",
+    "test:client": "node --test client/src/lib/*.test.ts",
     "test": "cd backend && mkdir -p dist && touch dist/.gitkeep && go test ./..."
   },
   "dependencies": {
@@ -25,6 +26,7 @@
     "@tiptap/pm": "3.31.4",
     "@tiptap/react": "3.31.4",
     "@tiptap/starter-kit": "3.31.4",
+    "@xyflow/react": "^13.1.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "highlight.js": "11.11.1",

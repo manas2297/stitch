@@ -86,6 +86,8 @@ func HandleGetRepos(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	applyVisibility(updatedRepos)
+
 	tabEnergies := cfg.TabEnergies
 	if tabEnergies == nil {
 		tabEnergies = map[string]string{
@@ -107,6 +109,27 @@ func HandleGetRepos(w http.ResponseWriter, r *http.Request) {
 		"tabEnergies":     tabEnergies,
 		"githubRepoCount": githubRepoCount,
 	})
+}
+
+// applyVisibility fills IsPrivate from the cached GitHub lookup. Repos with no GitHub slug, or whose
+// visibility can't be determined, are left nil so the UI omits the badge.
+func applyVisibility(list []models.Repo) {
+	slugs := []string{}
+	for _, r := range list {
+		if r.Owner != "" && r.Name != "" {
+			slugs = append(slugs, r.Owner+"/"+r.Name)
+		}
+	}
+	if len(slugs) == 0 {
+		return
+	}
+	vis := repoVisibility.Resolve(slugs)
+	for i, r := range list {
+		if priv, ok := vis[strings.ToLower(r.Owner+"/"+r.Name)]; ok {
+			p := priv
+			list[i].IsPrivate = &p
+		}
+	}
 }
 
 func HandlePostTabEnergies(w http.ResponseWriter, r *http.Request) {

@@ -8,6 +8,7 @@ import {
   type LocalRepoPulse,
 } from './contributions';
 import { isFocusRepo } from './focus';
+import { mergeVisibility } from './repoVisibility';
 
 export type RepoStatus = 'active' | 'cooling' | 'dormant' | 'missing' | 'unknown';
 
@@ -47,6 +48,8 @@ export interface RepoRow {
   topLanguage?: string;
   focusValue: string;
   githubUrl?: string;
+  /** undefined = unknown (local-only repo, or GitHub unreachable) */
+  isPrivate?: boolean;
 }
 
 const NON_CODE = new Set(['Config', 'Markdown', 'Text', 'Other']);
@@ -130,6 +133,7 @@ export function buildRepoRows({
       topLanguage: idx >= 0 ? topLanguage(idx) : undefined,
       focusValue: r.path,
       githubUrl: slug ? `https://github.com/${slug}` : undefined,
+      isPrivate: mergeVisibility([r]),
     };
     rows.push(row);
     if (slug && !bySlug.has(slug.toLowerCase())) bySlug.set(slug.toLowerCase(), row);
@@ -143,6 +147,7 @@ export function buildRepoRows({
       clone.entries.push(r);
       clone.isMajor ||= !!r.isMajorProject;
       clone.isFocus ||= isFocusRepo(r, focusProject);
+      clone.isPrivate = mergeVisibility(clone.entries);
       continue;
     }
     const recentGh = ghCounts.get(slug.toLowerCase());
@@ -163,6 +168,7 @@ export function buildRepoRows({
       hasUpstream: true,
       focusValue: slug,
       githubUrl: `https://github.com/${slug}`,
+      isPrivate: mergeVisibility([r]),
     });
   }
 

@@ -10,9 +10,11 @@ import {
   Globe,
   Laptop,
   LayoutDashboard,
+  Lock,
   SquareTerminal,
   Star,
   Target,
+  Eye,
   Trash2,
 } from 'lucide-react';
 
@@ -68,6 +70,15 @@ function NameCell({ row }: { row: RepoRow }) {
           {row.isFocus && (
             <Badge variant="blue" className="px-1.5 py-0 text-[0.6rem]">
               <Target /> Focus
+            </Badge>
+          )}
+          {row.isPrivate !== undefined && (
+            <Badge
+              variant={row.isPrivate ? 'purple' : 'default'}
+              className={cn('px-1.5 py-0 text-[0.6rem] normal-case', !row.isPrivate && 'bg-muted text-muted-foreground')}
+              title={row.isPrivate ? 'Private repository' : 'Public repository'}
+            >
+              {row.isPrivate ? <Lock /> : <Eye />} {row.isPrivate ? 'Private' : 'Public'}
             </Badge>
           )}
           {row.isExternal && row.slug && (

@@ -171,7 +171,7 @@ func HandleDiscover(w http.ResponseWriter, r *http.Request) {
 
 // HandleGitHubRepos lists the signed-in user's GitHub repositories with tracking state.
 func HandleGitHubRepos(w http.ResponseWriter, r *http.Request) {
-	res := shell.RunCmd(`gh repo list --limit 300 --json nameWithOwner,description,isPrivate,isFork,isArchived,pushedAt,primaryLanguage,url,stargazerCount`, "")
+	res := shell.RunCmdTimeout(`gh repo list --limit 300 --json nameWithOwner,description,isPrivate,isFork,isArchived,pushedAt,primaryLanguage,url,stargazerCount`, "", 90*time.Second)
 	if !res.Success {
 		helpers.WriteJSONError(w, "Could not list GitHub repositories. Is the GitHub CLI signed in?", http.StatusBadGateway)
 		return

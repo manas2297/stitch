@@ -2,11 +2,13 @@ package shell
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Result holds output from a shell command.
@@ -17,9 +19,27 @@ type Result struct {
 	Code    int
 }
 
-// RunCmd executes a shell command, optionally in workingDir.
+// DefaultTimeout is the deadline RunCmd applies to every command.
+const DefaultTimeout = 30 * time.Second
+
+// waitDelay bounds how long we wait for output pipes to close after a kill,
+// so grandchildren holding them cannot block the caller.
+const waitDelay = time.Second
+
+// RunCmd executes a shell command, optionally in workingDir, killing it
+// after DefaultTimeout.
 func RunCmd(command string, workingDir string) Result {
-	cmd := exec.Command("sh", "-c", command)
+	return RunCmdTimeout(command, workingDir, DefaultTimeout)
+}
+
+// RunCmdTimeout is RunCmd with a caller-chosen timeout.
+func RunCmdTimeout(command string, workingDir string, d time.Duration) Result {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.WaitDelay = waitDelay
+	setProcessGroup(cmd)
 	if workingDir != "" {
 		cmd.Dir = workingDir
 	}
@@ -55,6 +75,9 @@ func RunCmd(command string, workingDir string) Result {
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		return Result{Success: false, Stderr: "command timed out", Code: 1}
+	}
 	code := 0
 	if err != nil {
 		if exitError, ok := err.(*exec.ExitError); ok {

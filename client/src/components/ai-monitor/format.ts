@@ -1,3 +1,9 @@
+/** How a token-heavy prompt is highlighted. */
+export const PROMPT_LEVELS = {
+  heavy: { label: 'Heavy', badge: 'orange', row: 'bg-warning/5' },
+  veryHeavy: { label: 'Very heavy', badge: 'red', row: 'bg-destructive/5' },
+} as const;
+
 export function formatBytes(bytes: number, decimals = 1): string {
   if (!bytes) return '0 B';
   const k = 1024;
@@ -39,6 +45,12 @@ export function timeAgo(iso: string): string {
 export function formatDate(iso: string): string {
   const d = validDate(iso);
   return d ? d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+}
+
+/** Day and time without the year, for tight spaces. */
+export function formatShortDate(iso: string): string {
+  const d = validDate(iso);
+  return d ? d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
 }
 
 export function daysSince(iso: string): number {
