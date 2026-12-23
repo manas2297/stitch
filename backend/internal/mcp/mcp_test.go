@@ -193,9 +193,95 @@ func TestCreatePage(t *testing.T) {
 	if page.ID == "" || page.Project != repoDir || page.Title != "Plan" {
 		t.Errorf("create_page = %+v", page)
 	}
-	board := store.GetBoard(repoDir)
+	board, err := store.GetBoard(repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(board.Pages) == 0 || board.Pages[0].Content != "<h1>Plan</h1><p>Step one</p>" {
 		t.Errorf("page not stored: %+v", board.Pages)
+	}
+}
+
+func TestListTasksStatusFilter(t *testing.T) {
+	for _, status := range []string{"backlog", "blocked", "review"} {
+		mustCall(t, "create_tasks", map[string]any{"tasks": []map[string]any{{"title": "filter " + status, "status": status}}}, nil)
+	}
+	var tasks []store.Task
+	mustCall(t, "list_tasks", map[string]any{"status": []string{"blocked", "review"}}, &tasks)
+	seen := map[string]bool{}
+	for _, task := range tasks {
+		seen[task.Status] = true
+	}
+	if len(seen) != 2 || !seen["blocked"] || !seen["review"] {
+		t.Errorf("filtered statuses = %v", seen)
+	}
+	if out, isErr := callTool(t, "list_tasks", map[string]any{"status": []string{"someday"}}); !isErr {
+		t.Errorf("unknown status should fail, got %s", out)
+	}
+}
+
+func TestPages(t *testing.T) {
+	var page store.Page
+	mustCall(t, "create_page", map[string]any{"title": "Project context", "content": "secret body", "pinned": true}, &page)
+	if !page.Pinned {
+		t.Errorf("create_page pinned = %+v", page)
+	}
+
+	out, isErr := callTool(t, "list_pages", nil)
+	if isErr || !strings.Contains(out, page.ID) || !strings.Contains(out, page.UpdatedAt) || strings.Contains(out, "secret body") || strings.Contains(out, `"content"`) {
+		t.Errorf("list_pages should give metadata only, got %s", out)
+	}
+
+	var got store.Page
+	mustCall(t, "get_page", map[string]any{"id": page.ID}, &got)
+	if got.Content != "secret body" || got.UpdatedAt != page.UpdatedAt {
+		t.Errorf("get_page = %+v", got)
+	}
+
+	var updated store.Page
+	mustCall(t, "update_page", map[string]any{"id": page.ID, "content": "v2", "expectedUpdatedAt": page.UpdatedAt}, &updated)
+	if updated.Content != "v2" || updated.Title != "Project context" || !updated.Pinned {
+		t.Errorf("update_page changed other fields: %+v", updated)
+	}
+	if out, isErr := callTool(t, "update_page", map[string]any{"id": page.ID, "content": "stale", "expectedUpdatedAt": page.UpdatedAt}); !isErr || !strings.Contains(out, "changed") {
+		t.Errorf("stale update should fail, got %s", out)
+	}
+	mustCall(t, "update_page", map[string]any{"id": page.ID, "title": "Renamed", "pinned": false}, &updated)
+	if updated.Title != "Renamed" || updated.Pinned || updated.Content != "v2" {
+		t.Errorf("update_page = %+v", updated)
+	}
+
+	for name, args := range map[string]map[string]any{
+		"get_page":    {"id": "missing"},
+		"update_page": {"id": page.ID},
+	} {
+		if out, isErr := callTool(t, name, args); !isErr {
+			t.Errorf("%s %v should fail, got %s", name, args, out)
+		}
+	}
+}
+
+func TestResolveRepo(t *testing.T) {
+	sub := filepath.Join(repoDir, "src", "pkg")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+	for in, want := range map[string]string{
+		"":             "widgets",
+		"Acme/Widgets": "widgets",
+		"acme/web":     "web",
+		repoDir:        "widgets",
+		sub:            "widgets",
+		".":            "widgets",
+		repoDir + "-2": "",
+		"someone/else": "", // not a folder inside the working directory's repo
+		"/":            "",
+	} {
+		r, err := resolveRepo(in)
+		if r.Name != want || (err == nil) != (want != "") {
+			t.Errorf("resolveRepo(%q) = %q, %v; want %q", in, r.Name, err, want)
+		}
 	}
 }
 
