@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import {
   ArrowUpFromLine,
   BellRing,
@@ -37,15 +37,16 @@ interface Item {
   age: number; // days, for ordering within a severity
 }
 
+/** A null list is one that has never loaded, as opposed to an empty one. */
 export interface DeliveryData {
-  authoredOpen: SearchPR[];
-  reviewRequests: SearchPR[];
-  merged: SearchPR[];
-  assignedIssues: SearchPR[];
+  authoredOpen: SearchPR[] | null;
+  reviewRequests: SearchPR[] | null;
+  merged: SearchPR[] | null;
+  assignedIssues: SearchPR[] | null;
   focus: {
     repo: string;
     branch: string;
-    runs: { status: string; conclusion: string; workflowName: string; displayTitle: string; url: string; headBranch: string; createdAt: string }[];
+    runs: { status: string; conclusion: string; workflowName: string; displayTitle: string; url: string; headBranch: string; createdAt: string }[] | null;
   };
 }
 
@@ -58,11 +59,14 @@ export default function NeedsAttention({
   delivery,
   pulses,
   loading,
+  failure,
   onFocusRepo,
 }: {
   delivery: DeliveryData | null;
   pulses: LocalRepoPulse[];
   loading: boolean;
+  /** Shown above whatever did load; the list is incomplete, so it never says "All clear". */
+  failure?: ReactNode;
   onFocusRepo: (path: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -195,13 +199,14 @@ export default function NeedsAttention({
           </CardAction>
         )}
       </CardHeader>
+      {!loading && failure && <div className="border-b px-6 py-3">{failure}</div>}
       {loading ? (
         <CardContent className="flex flex-col gap-3 py-4">
           {Array.from({ length: 4 }).map((_, i) => (
             <Skeleton key={i} className="h-10 w-full" />
           ))}
         </CardContent>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && failure ? null : items.length === 0 ? (
         <CardContent className="flex flex-col items-center gap-2 py-10 text-center">
           <CircleCheck className="text-success size-8" />
           <p className="font-semibold">All clear</p>

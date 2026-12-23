@@ -9,32 +9,33 @@ import (
 	"stitch/internal/shell"
 )
 
+// listOrFallback runs the fallback query only when the first one really came back empty.
+func listOrFallback(cmd, fallback string) []map[string]interface{} {
+	list, res := ghJSON(cmd)
+	if res.Success && len(list) == 0 {
+		list, _ = ghJSON(fallback)
+	}
+	return list
+}
+
+// HandleGetRecents lists open PRs and issues. A list that failed to load is null and named in "failed".
 func HandleGetRecents(w http.ResponseWriter, r *http.Request) {
 	prsCmd := `gh search prs --review-requested=@me --state=open --limit=10 --json number,title,repository,url,createdAt,author`
 	fallbackPrsCmd := `gh search prs --author=@me --state=open --limit=10 --json number,title,repository,url,createdAt,author`
 	issuesCmd := `gh search issues --assignee=@me --state=open --limit=10 --json number,title,repository,url,createdAt,labels,state`
 	fallbackIssuesCmd := `gh search issues --author=@me --state=open --limit=10 --json number,title,repository,url,createdAt,labels,state`
 
-	var prs []interface{}
-	var issues []interface{}
+	prs := listOrFallback(prsCmd, fallbackPrsCmd)
+	issues := listOrFallback(issuesCmd, fallbackIssuesCmd)
 
-	prResult := shell.RunCmd(prsCmd, "")
-	if !prResult.Success || prResult.Stdout == "" || prResult.Stdout == "[]" {
-		prResult = shell.RunCmd(fallbackPrsCmd, "")
+	failed := []string{}
+	if prs == nil {
+		failed = append(failed, "prs")
 	}
-	if prResult.Success && prResult.Stdout != "" {
-		json.Unmarshal([]byte(prResult.Stdout), &prs)
+	if issues == nil {
+		failed = append(failed, "issues")
 	}
-
-	issueResult := shell.RunCmd(issuesCmd, "")
-	if !issueResult.Success || issueResult.Stdout == "" || issueResult.Stdout == "[]" {
-		issueResult = shell.RunCmd(fallbackIssuesCmd, "")
-	}
-	if issueResult.Success && issueResult.Stdout != "" {
-		json.Unmarshal([]byte(issueResult.Stdout), &issues)
-	}
-
-	helpers.WriteJSONResponse(w, map[string]interface{}{"prs": prs, "issues": issues})
+	helpers.WriteJSONResponse(w, map[string]interface{}{"prs": prs, "issues": issues, "failed": failed})
 }
 
 func HandleGetPrs(w http.ResponseWriter, r *http.Request) {

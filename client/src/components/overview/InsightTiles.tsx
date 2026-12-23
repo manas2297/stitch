@@ -72,6 +72,7 @@ export default function InsightTiles({
   loading,
   lines,
   collaboration,
+  failure,
 }: {
   stats: RangeStats | null;
   range: RangeKey;
@@ -80,10 +81,19 @@ export default function InsightTiles({
   loading: boolean;
   lines: { added: number; deleted: number } | null;
   collaboration: { prs: number; reviews: number } | null;
+  failure?: ReactNode;
 }) {
   const noun = kind === 'github' ? 'Contributions' : 'Commits';
   const s = stats;
   const n = RANGES[range].days;
+
+  if (failure) {
+    return (
+      <Card className="mb-6 py-4">
+        <CardContent>{failure}</CardContent>
+      </Card>
+    );
+  }
 
   return (
     <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">

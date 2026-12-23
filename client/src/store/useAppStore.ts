@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import { isGitHubSlug } from '@/lib/focus';
+import { createOverviewLoader, OVERVIEW_REQUESTS, type OverviewRequest } from '@/lib/overviewLoad';
 import { mergeFreshVisibility } from '@/lib/repoVisibility';
 
 // The desktop webview routes /api/* straight to the Go handlers (see backend/internal/desktop).
@@ -26,6 +27,8 @@ const useAppStore = create<AppState>((set, get) => ({
   overviewLocalContributions: null,
   overviewDelivery: null,
   overviewGoals: { activeDaysPerWeek: 5 },
+  overviewErrors: {},
+  overviewPending: {},
   tabEnergies: {
     overview: 'all',
     repositories: 'all',
@@ -171,45 +174,21 @@ const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  // Runs one Overview request; its failure lands in overviewErrors. Also what the Retry buttons call.
+  loadOverviewRequest: createOverviewLoader(apiFetch, get, set),
+
   loadOverviewData: async () => {
-    const p1 = apiFetch('/api/recents')
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d) set({ overviewRecents: d }); });
-
-    const p2 = apiFetch('/api/contributions')
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d) set({ overviewContributions: d }); });
-
-    const p3 = apiFetch('/api/contributions/local')
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d) set({ overviewLocalContributions: d }); });
-
-    const p4 = apiFetch('/api/overview/delivery')
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d) set({ overviewDelivery: d }); });
-
-    const p5 = apiFetch('/api/overview/goals')
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d) set({ overviewGoals: d }); });
-
-    await Promise.allSettled([p1, p2, p3, p4, p5]);
+    const keys = Object.keys(OVERVIEW_REQUESTS) as OverviewRequest[];
+    await Promise.all(keys.map((key) => get().loadOverviewRequest(key)));
   },
 
   // Repositories needs the local scan (and GitHub's 30-day counts) without the rest of the Overview.
   loadRepoActivity: async () => {
-    const { overviewLocalContributions, overviewContributions } = get();
+    const { overviewLocalContributions, overviewContributions, loadOverviewRequest } = get();
     const jobs = [];
-    if (!overviewLocalContributions) {
-      jobs.push(apiFetch('/api/contributions/local')
-        .then(r => r.ok ? r.json() : null)
-        .then(d => { if (d) set({ overviewLocalContributions: d }); }));
-    }
-    if (!overviewContributions) {
-      jobs.push(apiFetch('/api/contributions')
-        .then(r => r.ok ? r.json() : null)
-        .then(d => { if (d) set({ overviewContributions: d }); }));
-    }
-    await Promise.allSettled(jobs);
+    if (!overviewLocalContributions) jobs.push(loadOverviewRequest('local'));
+    if (!overviewContributions) jobs.push(loadOverviewRequest('contributions'));
+    await Promise.all(jobs);
   },
 
   // Add/remove many repos in one config write, then refresh everything derived from the list.

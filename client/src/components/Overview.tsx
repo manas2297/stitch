@@ -11,6 +11,7 @@ import {
   type ContributionGraph,
   type RangeKey,
 } from '@/lib/contributions';
+import { type OverviewLoadState, type OverviewRequest } from '@/lib/overviewLoad';
 import useAppStore from '../store/useAppStore';
 import ActivityTable from './overview/ActivityTable';
 import { SegmentedToggle } from './overview/charts';
@@ -20,6 +21,7 @@ import ContributionMix from './overview/ContributionMix';
 import Delivery from './overview/Delivery';
 import InsightTiles, { headline } from './overview/InsightTiles';
 import Languages from './overview/Languages';
+import LoadError from './overview/LoadError';
 import NeedsAttention, { type DeliveryData } from './overview/NeedsAttention';
 import ProjectPulse from './overview/ProjectPulse';
 import TopRepos, { type RepoShare } from './overview/TopRepos';
@@ -50,6 +52,10 @@ export default function Overview() {
   const delivery: DeliveryData | null = useAppStore((s) => s.overviewDelivery);
   const goals = useAppStore((s) => s.overviewGoals);
   const saveOverviewGoals = useAppStore((s) => s.saveOverviewGoals);
+
+  const errors: OverviewLoadState['overviewErrors'] = useAppStore((s) => s.overviewErrors);
+  const pending: OverviewLoadState['overviewPending'] = useAppStore((s) => s.overviewPending);
+  const loadOverviewRequest = useAppStore((s) => s.loadOverviewRequest);
 
   const loading = !data;
   const [range, setRange] = useState<RangeKey>(() => readPrefs().range);
@@ -126,6 +132,50 @@ export default function Overview() {
   const todayCount = stats?.days[stats.days.length - 1]?.count ?? 0;
   const streakAtRisk = streaks.current > 0 && todayCount === 0;
 
+  // Missing data is still loading until its request fails; from then on the card says so and offers a retry.
+  const loadError = (keys: OverviewRequest[], opts: { title?: string; detail?: string; inline?: boolean } = {}) => {
+    const failed = keys.filter((k) => errors[k]);
+    if (failed.length === 0) return null;
+    const source = failed.every((k) => k === 'local') ? 'local' : 'GitHub';
+    return (
+      <LoadError
+        title={opts.title ?? `Couldn't load ${source} data`}
+        detail={opts.detail ?? errors[failed[0]]}
+        inline={opts.inline}
+        retrying={failed.some((k) => pending[k])}
+        onRetry={() => failed.forEach((k) => loadOverviewRequest(k))}
+      />
+    );
+  };
+
+  const graphKey: OverviewRequest = kind === 'github' ? 'contributions' : 'local';
+  const graphFailure = !graph && loadError([graphKey]);
+  const githubFailure = !github && loadError(['contributions']);
+  const localFailure = !local && loadError(['local']);
+
+  const shippingLoaded = !!delivery?.merged && !!delivery.authoredOpen;
+  const shippingNeeds: OverviewRequest[] = [];
+  if (!shippingLoaded) shippingNeeds.push('delivery');
+  if (!graph) shippingNeeds.push(graphKey);
+
+  const attentionLoaded =
+    !!delivery?.authoredOpen && !!delivery.reviewRequests && !!delivery.assignedIssues && !!delivery.focus.runs;
+  const attentionNeeds: OverviewRequest[] = [];
+  if (!attentionLoaded) attentionNeeds.push('delivery');
+  if (!local) attentionNeeds.push('local');
+
+  // Failed refreshes of data that is already on screen: one note for the page, the cards keep their data.
+  const stale: OverviewRequest[] = ['goals'];
+  if (github) stale.push('contributions');
+  if (local) stale.push('local');
+  if (data?.prs && data.issues) stale.push('recents');
+  if (shippingLoaded && attentionLoaded) stale.push('delivery');
+  const staleNote = loadError(stale, {
+    title: "Some data couldn't be refreshed",
+    detail: 'This page may be out of date.',
+    inline: true,
+  });
+
   return (
     <section id="overview-section">
       <PageHeader
@@ -152,6 +202,8 @@ export default function Overview() {
         }
       />
 
+      {staleNote && <div className="bg-card mb-4 rounded-lg border px-4 py-2.5">{staleNote}</div>}
+
       {stats && (
         <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-muted-foreground flex items-start gap-2 text-sm">
@@ -173,6 +225,7 @@ export default function Overview() {
         kind={kind}
         streaks={streaks}
         loading={graphLoading}
+        failure={graphFailure}
         lines={lines}
         collaboration={ghWindow ? { prs: ghWindow.pullRequests, reviews: ghWindow.reviews } : null}
       />
@@ -184,6 +237,7 @@ export default function Overview() {
             goal={goals.activeDaysPerWeek}
             kind={kind}
             loading={graphLoading}
+            failure={graphFailure}
             onGoalChange={(n) => saveOverviewGoals({ activeDaysPerWeek: n })}
           />
           {focusRepo && (
@@ -220,30 +274,44 @@ export default function Overview() {
             </Card>
           )}
         </div>
-        <NeedsAttention delivery={delivery} pulses={local?.repos ?? []} loading={!delivery || !local} onFocusRepo={openFocus} />
+        <NeedsAttention
+          delivery={delivery}
+          pulses={local?.repos ?? []}
+          loading={(!delivery && !errors.delivery) || (!local && !errors.local)}
+          failure={loadError(attentionNeeds, { inline: true })}
+          onFocusRepo={openFocus}
+        />
       </div>
 
-      <ContributionCalendar stats={stats} loading={graphLoading} kind={kind} range={range} username={github?.username} />
+      <ContributionCalendar stats={stats} loading={graphLoading} failure={graphFailure} kind={kind} range={range} username={github?.username} />
 
       <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <ContributionMix window={ghWindow} range={range} loading={!github} />
-        <TopRepos repos={topRepos} kind={kind} range={range} loading={graphLoading} />
+        <ContributionMix window={ghWindow} range={range} loading={!github} failure={githubFailure} />
+        <TopRepos repos={topRepos} kind={kind} range={range} loading={graphLoading} failure={graphFailure} />
       </div>
 
       <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Delivery
           merged={delivery?.merged ?? []}
-          openCount={delivery?.authoredOpen.length ?? 0}
+          openCount={delivery?.authoredOpen?.length ?? 0}
           stats={stats}
           range={range}
-          loading={!delivery}
+          loading={!shippingLoaded}
+          failure={loadError(shippingNeeds)}
         />
-        <Languages commits={localCommits} range={range} loading={!local} />
+        <Languages commits={localCommits} range={range} loading={!local} failure={localFailure} />
       </div>
 
-      <CodingRhythm commits={localCommits} range={range} loading={!local} />
+      <CodingRhythm commits={localCommits} range={range} loading={!local} failure={localFailure} />
 
-      <ActivityTable prs={prs} issues={issues} repoNames={repoNames} loading={loading} />
+      <ActivityTable
+        prs={prs}
+        issues={issues}
+        repoNames={repoNames}
+        loading={loading}
+        prsFailure={!data?.prs && loadError(['recents'])}
+        issuesFailure={!data?.issues && loadError(['recents'])}
+      />
 
       <ProjectPulse
         repos={repos}
@@ -256,6 +324,7 @@ export default function Overview() {
         onFocus={openFocus}
         onManage={() => setActiveTab('repositories')}
         loading={!local}
+        failure={localFailure}
       />
     </section>
   );
