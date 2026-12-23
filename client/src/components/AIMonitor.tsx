@@ -1,16 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertOctagon,
-  AlertTriangle,
-  CheckCircle2,
   FilePlus2,
   FolderSearch,
   HardDrive,
-  Info,
   MessagesSquare,
   RefreshCw,
   Sparkles,
-  Trash2,
 } from 'lucide-react';
 
 import { Badge } from '@/components/ui/Badge';
@@ -19,32 +14,39 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { EmptyState } from '@/components/ui/EmptyState';
 import { StatCard } from '@/components/ui/StatCard';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { RANGES, VIEWS, parseRange, parseView, type MonitorView, type PromptSort, type ViewLink } from '@/lib/monitorView';
 import { cn } from '@/lib/utils';
 import { apiFetch } from '../store/useAppStore';
 import ActivityChart from './ai-monitor/ActivityChart';
 import BarList from './ai-monitor/BarList';
 import CleanupDialog from './ai-monitor/CleanupDialog';
 import { formatBytes, formatCount, timeAgo } from './ai-monitor/format';
+import InsightList from './ai-monitor/InsightList';
 import SessionsTable from './ai-monitor/SessionsTable';
-import type { ActionInfo, ActionRef, CleanupResult, CleanupTarget, Insight, ProviderInfo, Report } from './ai-monitor/types';
+import UsagePanel from './ai-monitor/UsagePanel';
+import useClaudeUsage from './ai-monitor/useClaudeUsage';
+import type { ActionInfo, ActionRef, CleanupResult, CleanupTarget, ProviderInfo, Report } from './ai-monitor/types';
 import LoadingState, { ErrorMessage } from './layout/LoadingState';
 import PageHeader from './layout/PageHeader';
 import { useToast } from './Toast';
 
 const STORAGE_KEY = 'stitch.aiMonitor.provider';
+const VIEW_KEY = 'stitch.aiMonitor.view';
+const RANGE_KEY = 'stitch.aiMonitor.range';
 
-const LEVELS: Record<Insight['level'], { icon: typeof Info; className: string; label: string }> = {
-  critical: { icon: AlertOctagon, className: 'text-destructive', label: 'Critical' },
-  warn: { icon: AlertTriangle, className: 'text-warning', label: 'Warning' },
-  info: { icon: Info, className: 'text-primary', label: 'Note' },
-  good: { icon: CheckCircle2, className: 'text-success', label: 'OK' },
-};
-
-function readSaved(): string | null {
+function readSaved(key: string): string | null {
   try {
-    return localStorage.getItem(STORAGE_KEY);
+    return localStorage.getItem(key);
   } catch {
     return null;
+  }
+}
+
+function save(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* per-viewer convenience only */
   }
 }
 
@@ -60,6 +62,15 @@ export default function AIMonitor() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [target, setTarget] = useState<CleanupTarget | null>(null);
+  const [view, setView] = useState(() => parseView(readSaved(VIEW_KEY)));
+  const [range, setRange] = useState(() => parseRange(readSaved(RANGE_KEY)));
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [promptSort, setPromptSort] = useState<PromptSort>('newest');
+  // Counts links followed into another view, each of which moves the page and the focus.
+  const [jumps, setJumps] = useState(0);
+  const viewRow = useRef<HTMLDivElement>(null);
+  const viewHeading = useRef<HTMLHeadingElement>(null);
   const cleanupRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -67,7 +78,7 @@ export default function AIMonitor() {
       .then((r) => r.json())
       .then((list: ProviderInfo[]) => {
         setProviders(list);
-        const saved = readSaved();
+        const saved = readSaved(STORAGE_KEY);
         const pick = list.find((p) => p.id === saved) ?? list.find((p) => p.exists) ?? list[0];
         setProvider(pick?.id ?? null);
       })
@@ -92,13 +103,43 @@ export default function AIMonitor() {
 
   useEffect(() => {
     if (!provider) return;
-    try {
-      localStorage.setItem(STORAGE_KEY, provider);
-    } catch {
-      /* per-viewer convenience only */
-    }
+    save(STORAGE_KEY, provider);
     load(provider);
   }, [provider, load]);
+
+  // Only Claude Code records token usage that Stitch can read.
+  const usageView = provider === 'claude' && view !== 'storage' ? view : null;
+  const usage = useClaudeUsage(usageView !== null, range, refreshKey);
+  const busy = loading || (usageView !== null && usage.loading);
+
+  useEffect(() => {
+    if (jumps === 0) return;
+    viewRow.current?.scrollIntoView({ block: 'start' });
+    viewHeading.current?.focus({ preventScroll: true });
+  }, [jumps]);
+
+  const changeView = (next: MonitorView) => {
+    setView(next);
+    save(VIEW_KEY, next);
+  };
+
+  const changeRange = (next: number) => {
+    setRange(next);
+    save(RANGE_KEY, String(next));
+  };
+
+  const openLink = (link: ViewLink) => {
+    if (link.view === 'prompts') setPromptSort(link.sort);
+    else if (link.sessionId) setSessionId(link.sessionId);
+    changeView(link.view);
+    setJumps((n) => n + 1);
+  };
+
+  const rescan = () => {
+    if (!provider) return;
+    load(provider);
+    if (provider === 'claude') setRefreshKey((k) => k + 1);
+  };
 
   const openAction = (ref: ActionRef) => {
     const info = report && findAction(report, ref);
@@ -109,7 +150,8 @@ export default function AIMonitor() {
     setTarget(null);
     const failed = result.failed ? `, ${result.failed} could not be removed` : '';
     toast(`Freed ${formatBytes(result.freedBytes)} (${formatCount(result.deleted)} files${failed}).`, result.failed ? 'warning' : 'success');
-    if (provider) load(provider);
+    // Deleted sessions also leave the usage figures.
+    rescan();
   };
 
   const sessions = report?.sessions;
@@ -121,13 +163,13 @@ export default function AIMonitor() {
         description="How you use your AI tools, what they leave on disk, and what can be cleaned up."
         actions={
           <>
-            {report && (
+            {report && !usageView && (
               <span className="text-muted-foreground text-xs">
                 Scanned {timeAgo(report.scannedAt)} · {report.scanMs} ms
               </span>
             )}
-            <Button variant="outline" size="sm" onClick={() => provider && load(provider)} disabled={loading || !provider}>
-              <RefreshCw className={cn(loading && 'animate-spin')} /> Rescan
+            <Button variant="outline" size="sm" onClick={rescan} disabled={busy || !provider}>
+              <RefreshCw className={cn(busy && 'animate-spin')} /> Rescan
             </Button>
           </>
         }
@@ -135,7 +177,7 @@ export default function AIMonitor() {
 
       {providers.length > 0 && provider && (
         <Tabs value={provider} onValueChange={setProvider} className="mb-6">
-          <TabsList className="h-auto flex-wrap">
+          <TabsList className="h-auto! flex-wrap">
             {providers.map((p) => (
               <TabsTrigger key={p.id} value={p.id} className={cn('px-3', !p.exists && 'opacity-60')}>
                 {p.label}
@@ -146,10 +188,49 @@ export default function AIMonitor() {
         </Tabs>
       )}
 
-      {error && <ErrorMessage>{error}</ErrorMessage>}
-      {loading && !report && <LoadingState label="Scanning…" />}
+      {provider === 'claude' && (
+        // The margin clears the sticky top bar.
+        <div ref={viewRow} className="mb-6 flex scroll-mt-18 flex-wrap items-center justify-between gap-3">
+          <Tabs value={view} onValueChange={(v) => changeView(v as MonitorView)}>
+            <TabsList aria-label="Claude view">
+              {VIEWS.map((v) => (
+                <TabsTrigger key={v.id} value={v.id} className="px-3">
+                  {v.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+          {usageView && (
+            <Tabs value={String(range)} onValueChange={(v) => changeRange(Number(v))}>
+              <TabsList aria-label="Usage range">
+                {RANGES.map((r) => (
+                  <TabsTrigger key={r} value={String(r)} className="px-3 text-xs">
+                    {r} days
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+          )}
+        </div>
+      )}
 
-      {report && !report.exists && (
+      {usageView && (
+        <UsagePanel
+          view={usageView}
+          usage={usage}
+          sessionId={sessionId}
+          onSession={setSessionId}
+          sort={promptSort}
+          onSort={setPromptSort}
+          onOpen={openLink}
+          headingRef={viewHeading}
+        />
+      )}
+
+      {!usageView && error && <ErrorMessage>{error}</ErrorMessage>}
+      {!usageView && loading && !report && <LoadingState label="Scanning…" />}
+
+      {!usageView && report && !report.exists && (
         <Card>
           <EmptyState
             icon={FolderSearch}
@@ -159,7 +240,7 @@ export default function AIMonitor() {
         </Card>
       )}
 
-      {report && report.exists && sessions && (
+      {!usageView && report && report.exists && sessions && (
         <div className={cn('flex flex-col gap-6 transition-opacity', loading && 'opacity-60')}>
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             <StatCard
@@ -236,26 +317,7 @@ export default function AIMonitor() {
                 <CardDescription>Usage patterns and storage concerns</CardDescription>
               </CardHeader>
               <CardContent>
-                <ul className="flex flex-col divide-y">
-                  {report.insights.map((ins) => {
-                    const lvl = LEVELS[ins.level];
-                    const Icon = lvl.icon;
-                    return (
-                      <li key={ins.title} className="flex gap-3 py-3 first:pt-0 last:pb-0">
-                        <Icon className={cn('mt-0.5 size-4 shrink-0', lvl.className)} aria-label={lvl.label} />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-sm font-semibold">{ins.title}</div>
-                          <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">{ins.detail}</p>
-                          {ins.action && (
-                            <Button size="xs" variant="outline" className="mt-2" onClick={() => openAction(ins.action!)}>
-                              <Trash2 /> Review cleanup
-                            </Button>
-                          )}
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                <InsightList insights={report.insights} onAction={openAction} />
               </CardContent>
             </Card>
           </div>

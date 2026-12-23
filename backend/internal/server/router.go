@@ -15,6 +15,7 @@ import (
 	"stitch/internal/server/releases"
 	"stitch/internal/server/repos"
 	"stitch/internal/server/roadmap"
+	"stitch/internal/server/usage"
 )
 
 // Routes returns the /api handlers. The desktop webview calls them in-process via
@@ -93,6 +94,7 @@ func Routes() http.Handler {
 	mux.HandleFunc("GET /api/providers", monitor.HandleGetProviders)
 	mux.HandleFunc("GET /api/provider/{provider}/analysis", monitor.HandleGetProviderAnalysis)
 	mux.HandleFunc("POST /api/provider/{provider}/cleanup", monitor.HandlePostProviderCleanup)
+	mux.HandleFunc("GET /api/usage/claude", usage.HandleGetClaudeUsage)
 
 	// 9. Architecture diagrams (StitchDraw drawings)
 	mux.HandleFunc("GET /api/diagrams", diagrams.HandleList)
