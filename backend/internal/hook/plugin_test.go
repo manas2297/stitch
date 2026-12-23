@@ -75,6 +75,8 @@ func TestPluginHookCommands(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	Enable()
+	home := os.Getenv("HOME")
 	for event, want := range map[string]string{"SessionStart": "hook session-start", "Stop": "hook stop"} {
 		if len(file.Hooks[event]) != 1 || len(file.Hooks[event][0].Hooks) != 1 {
 			t.Fatalf("%s hooks = %+v", event, file.Hooks[event])
@@ -83,12 +85,17 @@ func TestPluginHookCommands(t *testing.T) {
 		if h.Type != "command" || float64(h.Timeout) <= runTimeout.Seconds() {
 			t.Errorf("%s hook = %+v", event, h)
 		}
-		for binary, out := range map[string]string{bin: want, bin + "-missing": ""} {
+		for _, c := range []struct{ home, binary, out string }{
+			{home, bin, want},
+			{home, bin + "-missing", ""},
+			{home, "", ""},
+			{t.TempDir(), bin, ""}, // no marker: only an older build has run
+		} {
 			cmd := exec.Command("sh", "-c", h.Command)
-			cmd.Env = append(os.Environ(), "STITCH_BIN="+binary)
+			cmd.Env = append(os.Environ(), "HOME="+c.home, "STITCH_BIN="+c.binary)
 			got, err := cmd.CombinedOutput()
-			if err != nil || strings.TrimSpace(string(got)) != out {
-				t.Errorf("%s with %q = %q, %v; want %q", event, binary, got, err, out)
+			if err != nil || strings.TrimSpace(string(got)) != c.out {
+				t.Errorf("%s with %+v = %q, %v", event, c, got, err)
 			}
 		}
 	}

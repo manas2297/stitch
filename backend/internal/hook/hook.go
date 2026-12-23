@@ -42,6 +42,10 @@ type state struct {
 	Reminded    string    `json:"reminded,omitempty"` // fingerprint of the changes Claude was last reminded about
 }
 
+// Enable marks this build as one that answers hooks. The plugin's hook commands look for the
+// folder first, because older builds ignore their arguments and would open the app window.
+func Enable() { _ = os.MkdirAll(stateDir(), 0o700) }
+
 // Run handles `stitch hook <event>`: hook JSON on stdin, hook output (or nothing) on stdout.
 func Run(event string) {
 	// Shared code logs with fmt.Printf; keep stdout for the hook's JSON.
@@ -93,9 +97,6 @@ func sessionStart(in input) string {
 }
 
 func stop(in input) string {
-	if in.StopHookActive {
-		return ""
-	}
 	st, err := readState(in.SessionID)
 	if err != nil {
 		return ""
@@ -104,18 +105,28 @@ func stop(in input) string {
 	if !ok {
 		return ""
 	}
+	now := time.Now()
 	fp, ok := fingerprint(st.Dir)
-	if !ok || fp == st.Fingerprint || fp == st.Reminded {
+	if !ok || fp == st.Fingerprint {
 		return ""
 	}
-	if updated, err := updatedSince(repo.Path, st.Since); err != nil || updated {
+	updated, err := updatedSince(repo.Path, st.Since)
+	if err != nil {
+		return ""
+	}
+	if updated {
+		// These changes are covered. Later ones need an update of their own.
+		_ = writeState(in.SessionID, state{Dir: st.Dir, Since: now, Fingerprint: fp})
+		return ""
+	}
+	if in.StopHookActive || fp == st.Reminded {
 		return ""
 	}
 	st.Reminded = fp
 	if err := writeState(in.SessionID, st); err != nil {
 		return "" // could not remember the reminder, so it would repeat on every stop
 	}
-	return output("Stop", fmt.Sprintf("Files in this repo changed during the session, but nothing in Stitch was updated. "+
+	return output("Stop", fmt.Sprintf("Files in this repo changed, but nothing in Stitch was updated since. "+
 		"Use the stitch-focus skill to update the task and the project context page of repo %q. If the change is too small to track, just finish.", repo.Path))
 }
 
@@ -135,15 +146,33 @@ func trackedRepo(dir string) (models.Repo, bool) {
 
 // fingerprint identifies the commit and uncommitted files of the checkout containing dir.
 func fingerprint(dir string) (string, bool) {
-	res := shell.RunCmdTimeout("git --no-optional-locks status --porcelain=v2 --branch --no-ahead-behind --untracked-files=normal", dir, gitTimeout)
-	if !res.Success {
+	res := shell.RunCmdTimeout("git rev-parse --show-toplevel && git --no-optional-locks status -z --porcelain=v2 --branch --no-ahead-behind --untracked-files=all", dir, gitTimeout)
+	root, status, ok := strings.Cut(res.Stdout, "\n")
+	if !res.Success || !ok {
 		return "", false
 	}
 	h := sha256.New()
-	for _, line := range strings.Split(res.Stdout, "\n") {
+	entries := strings.Split(status, "\x00")
+	for i := 0; i < len(entries); i++ {
+		entry := entries[i]
 		// Of the "# branch.*" headers only the commit counts; a fetch or branch rename is not work.
-		if !strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "# branch.oid ") {
-			fmt.Fprintln(h, line)
+		if strings.HasPrefix(entry, "# ") && !strings.HasPrefix(entry, "# branch.oid ") {
+			continue
+		}
+		fmt.Fprintf(h, "%s\x00", entry)
+		// The path is the last field; the count of fields before it depends on the kind of entry.
+		kind, _, _ := strings.Cut(entry, " ")
+		fields, listed := map[string]int{"1": 8, "2": 9, "u": 10, "?": 1}[kind]
+		if !listed {
+			continue
+		}
+		parts := strings.SplitN(entry, " ", fields+1)
+		// Git does not say when a file that was already changed is edited again.
+		if info, err := os.Lstat(filepath.Join(root, parts[len(parts)-1])); err == nil {
+			fmt.Fprintf(h, "%d %d\x00", info.Size(), info.ModTime().UnixNano())
+		}
+		if kind == "2" {
+			i++ // a rename is followed by its old path
 		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), true

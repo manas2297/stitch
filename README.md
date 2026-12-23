@@ -235,16 +235,18 @@ The plugin in [`claude-plugin/`](./claude-plugin) keeps the Focus board current 
 
 - the **MCP server**
 - a **skill** that tells Claude to move the matching task along, add follow-ups to the backlog, and maintain a pinned "Project context" page for the repo
-- two **hooks**: one tells Claude at session start that the repo is tracked, the other asks for an update if files changed and nothing in Stitch did. It asks once per set of changes. Both do nothing in repos Stitch doesn't track.
+- two **hooks**: one tells Claude at session start that the repo is tracked, the other asks for an update if files changed and nothing in Stitch did. It asks at most once per set of changes, and an update covers everything changed up to the end of that turn. Both do nothing in repos Stitch doesn't track.
 
-Install the current Stitch app first (an older build opens its window instead of answering the hooks), then in Claude Code:
+Install the current Stitch app and open it once; the hooks stay off until you do. Don't use the plugin with an older build: it doesn't know the `mcp` argument and opens its window at every session start. Then in Claude Code:
 
 ```
 /plugin marketplace add manas2297/stitch
 /plugin install stitch@stitch
 ```
 
-The plugin runs `/Applications/Stitch.app/Contents/MacOS/Stitch`. If yours is elsewhere, set `STITCH_BIN` to its full path in the environment, or under `env` in `~/.claude/settings.json`. This is required on Windows, where the hooks also need Git Bash.
+The plugin runs `/Applications/Stitch.app/Contents/MacOS/Stitch`. If yours is elsewhere, export `STITCH_BIN` with its full path in the shell you start Claude Code from. This is required on Windows, where the hooks also need Git Bash.
+
+Known limits: git worktrees outside the tracked repo's folder count as untracked, and when two sessions share a checkout, either one's changes and Stitch updates count for both.
 
 To turn the hooks off, set `"disableAllHooks": true` in `~/.claude/settings.json`; this covers every hook, not only Stitch's. To keep other hooks, disable the plugin in `/plugin` and use the MCP config above.
 

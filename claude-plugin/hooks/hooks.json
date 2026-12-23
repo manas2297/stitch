@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"${STITCH_BIN:-/Applications/Stitch.app/Contents/MacOS/Stitch}\"; [ ! -x \"$b\" ] || \"$b\" hook session-start",
+            "command": "b=\"${STITCH_BIN-/Applications/Stitch.app/Contents/MacOS/Stitch}\"; [ ! -d \"$HOME/.stitch/hooks\" ] || [ ! -x \"$b\" ] || \"$b\" hook session-start",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"${STITCH_BIN:-/Applications/Stitch.app/Contents/MacOS/Stitch}\"; [ ! -x \"$b\" ] || \"$b\" hook stop",
+            "command": "b=\"${STITCH_BIN-/Applications/Stitch.app/Contents/MacOS/Stitch}\"; [ ! -d \"$HOME/.stitch/hooks\" ] || [ ! -x \"$b\" ] || \"$b\" hook stop",
             "timeout": 10
           }
         ]

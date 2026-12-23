@@ -21,6 +21,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home) // HOME on Windows
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)
@@ -32,7 +33,13 @@ func newRepo(t *testing.T) string {
 	dir := t.TempDir()
 	git(t, dir, "init", "-q")
 	commit(t, dir, "first")
-	config.Write(models.Config{Repos: []models.Repo{{Name: "demo", Path: dir}}})
+	err := config.Update(func(cfg *models.Config) error {
+		cfg.Repos = []models.Repo{{Name: "demo", Path: dir}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
@@ -168,6 +175,69 @@ func TestStopAfterStitchUpdate(t *testing.T) {
 				t.Errorf("stop = %q", got)
 			}
 		})
+	}
+}
+
+func TestStopNeedsAnUpdatePerChange(t *testing.T) {
+	dir := newRepo(t)
+	in := session(t, dir)
+	run(t, "session-start", in)
+	title := "in progress"
+	if _, err := planner.CreateTasks(dir, []planner.TaskPatch{{Title: &title}}); err != nil {
+		t.Fatal(err)
+	}
+	change(t, dir, "a.txt")
+	if got := run(t, "stop", in); got != "" {
+		t.Errorf("updated: stop = %q", got)
+	}
+	change(t, dir, "b.txt")
+	if got := run(t, "stop", in); got == "" {
+		t.Error("changes after the update should remind")
+	}
+	// Claude acts on the reminder; that update must not also cover the next changes.
+	if _, err := planner.CreatePage(dir, planner.PagePatch{Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	active := session(t, dir)
+	active["stop_hook_active"] = true
+	if got := run(t, "stop", active); got != "" {
+		t.Errorf("after acting: stop = %q", got)
+	}
+	change(t, dir, "c.txt")
+	if got := run(t, "stop", in); got == "" {
+		t.Error("the next changes should remind")
+	}
+}
+
+func TestEditsToChangedFilesAreNoticed(t *testing.T) {
+	dir := newRepo(t)
+	for _, name := range []string{"tracked file.txt", "old name.txt"} {
+		change(t, dir, name)
+	}
+	git(t, dir, "add", ".")
+	commit(t, dir, "files")
+	change(t, dir, "tracked file.txt")
+	os.WriteFile(filepath.Join(dir, "tracked file.txt"), []byte("dirty"), 0o644)
+	git(t, dir, "mv", "old name.txt", "new name.txt")
+	os.MkdirAll(filepath.Join(dir, "new dir", "sub"), 0o755)
+	change(t, dir, "new dir/sub/a.txt")
+
+	last, ok := fingerprint(dir)
+	if !ok {
+		t.Fatal("no fingerprint")
+	}
+	if again, _ := fingerprint(dir); again != last {
+		t.Error("fingerprint should be stable")
+	}
+	for _, name := range []string{"tracked file.txt", "new name.txt", "new dir/sub/a.txt", "new dir/sub/b.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("edited again"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fp, _ := fingerprint(dir)
+		if fp == last {
+			t.Errorf("edit of %q not noticed", name)
+		}
+		last = fp
 	}
 }
 
