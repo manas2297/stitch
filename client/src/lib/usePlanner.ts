@@ -10,7 +10,7 @@ async function send(method: string, url: string, body?: unknown) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
   return data;
 }
 
@@ -159,10 +159,11 @@ export function usePlanner(project: string) {
       setBoard((cur) => (cur ? { ...cur, pages: [page, ...cur.pages] } : cur));
       return page;
     },
-    updatePage: (id: string, patch: PagePatch) =>
+    /** With expectedUpdatedAt, rejects with status 409 if the page changed since that version. */
+    updatePage: (id: string, patch: PagePatch, expectedUpdatedAt?: string) =>
       optimistic(
         (b) => ({ ...b, pages: b.pages.map((p) => (p.id === id ? { ...p, ...patch } : p)) }),
-        () => send('PATCH', `/api/focus/pages/${id}`, patch) as Promise<Page>,
+        () => send('PATCH', `/api/focus/pages/${id}`, { ...patch, expectedUpdatedAt }) as Promise<Page>,
         (b, page) => ({ ...b, pages: b.pages.map((p) => (p.id === page.id ? page : p)) }),
       ),
     deletePage: (id: string) =>
