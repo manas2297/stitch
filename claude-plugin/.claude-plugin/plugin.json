@@ -1,0 +1,9 @@
+{
+  "name": "stitch",
+  "description": "Keeps Stitch's Focus tasks and project context page up to date while you work in Claude Code",
+  "author": {
+    "name": "Manas Yadav"
+  },
+  "repository": "https://github.com/manas2297/stitch",
+  "license": "GPL-3.0"
+}

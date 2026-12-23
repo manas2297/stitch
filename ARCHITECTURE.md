@@ -46,7 +46,7 @@ flowchart LR
 ```
 stitch/
 ├── backend/                        # ── BACKEND ──
-│   ├── main.go                     # Entrypoint: starts the Wails desktop app
+│   ├── main.go                     # Entrypoint: starts the Wails desktop app, `stitch mcp` or `stitch hook`
 │   ├── wails.json                  # Wails desktop packaging config
 │   ├── go.mod / go.sum             # Go dependencies
 │   ├── dist/                       # Vite build output (embedded into desktop app)
@@ -54,6 +54,9 @@ stitch/
 │       ├── config/                 # config.json I/O + DataDir() (~/.stitch, where all user data lives)
 │       ├── build/                  # Build/lint runner; output streamed to the UI as Wails events
 │       ├── desktop/                # Wails bootstrap (desktop.go) + JS bindings (app.go)
+│       ├── mcp/                    # MCP server over stdio; each tool calls server.Routes() in-process
+│       ├── hook/                   # Claude Code SessionStart/Stop hooks used by claude-plugin/
+│       ├── planner/                # Focus tasks, meetings and pages (focus.json, file-locked across processes)
 │       ├── models/                 # Shared struct types: Repo, Config
 │       ├── shell/                  # exec.Command wrapper (RunCmd) + GetRepoInfoFromGit
 │       ├── plans/                  # Plans domain logic
@@ -69,6 +72,9 @@ stitch/
 │           ├── monitor/            # AI provider disk usage scanner + media cleanup
 │           ├── profile/            # Git config read/write + environment checks
 │           └── helpers/            # Shared handler utilities
+│
+├── claude-plugin/                  # Claude Code plugin: MCP server, stitch-focus skill, hooks
+├── .claude-plugin/marketplace.json # Lets Claude Code install the plugin from this repo
 │
 ├── client/                         # ── FRONTEND ──
 │   ├── index.html                  # Vite HTML shell

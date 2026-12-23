@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "stitch": {
+      "command": "${STITCH_BIN:-/Applications/Stitch.app/Contents/MacOS/Stitch}",
+      "args": ["mcp"]
+    }
+  }
+}
