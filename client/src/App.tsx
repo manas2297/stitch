@@ -43,6 +43,13 @@ export default function App() {
 
   useEffect(() => {
     loadRepos();
+    // Repo visibility is resolved in the background by the server; re-fetch quietly until it has landed.
+    const needsVisibility = () => useAppStore.getState().repos.some((r) => r.owner && r.name && r.isPrivate === undefined);
+    const revisit = [4000, 15000, 45000].map((ms) =>
+      setTimeout(() => {
+        if (needsVisibility()) loadRepos({ silent: true });
+      }, ms),
+    );
 
     // Deep link to a tab, e.g. /#releases
     // Major Projects now lives inside Repositories; keep old links working.
@@ -62,7 +69,10 @@ export default function App() {
     };
 
     window.addEventListener('click', handleExternalLinks);
-    return () => window.removeEventListener('click', handleExternalLinks);
+    return () => {
+      window.removeEventListener('click', handleExternalLinks);
+      revisit.forEach(clearTimeout);
+    };
   }, []);
 
   const tabsWithEnergy = TABS.map((t) => ({

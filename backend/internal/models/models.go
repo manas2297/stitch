@@ -10,6 +10,9 @@ type Repo struct {
 	Branch         string   `json:"branch,omitempty"`
 	Type           string   `json:"type,omitempty"`
 	BuildScripts   []string `json:"buildScripts,omitempty"`
+	// IsPrivate is resolved at request time from GitHub (nil = unknown, e.g. a local-only repo or gh offline).
+	// It is never persisted: config writers round-trip repos read from config.json, where it is always nil.
+	IsPrivate *bool `json:"isPrivate,omitempty"`
 }
 
 // Config is the persisted local Stitch workspace state.

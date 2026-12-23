@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import { isGitHubSlug } from '@/lib/focus';
+import { mergeFreshVisibility } from '@/lib/repoVisibility';
 
 // The desktop webview routes /api/* straight to the Go handlers (see backend/internal/desktop).
 export const apiFetch = (url, options = {}) => fetch(url, options);
@@ -51,11 +52,17 @@ const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  loadRepos: async () => {
-    set({ isLoadingRepos: true });
+  loadRepos: async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) set({ isLoadingRepos: true });
     try {
       const res = await apiFetch('/api/repos');
       const data = await res.json();
+      if (opts?.silent) {
+        // Background refresh for visibility only: never replace rows (would clobber optimistic edits)
+        // and never touch isLoadingRepos (a concurrent full load owns it).
+        set((state) => ({ repos: mergeFreshVisibility(state.repos, data.repos || []) }));
+        return;
+      }
       set({ 
         repos: data.repos, 
         currentUser: data.currentUser || '',
@@ -66,7 +73,7 @@ const useAppStore = create<AppState>((set, get) => ({
       });
     } catch (err) {
       console.error('Failed to load repos:', err);
-      set({ isLoadingRepos: false });
+      if (!opts?.silent) set({ isLoadingRepos: false });
     }
   },
 
