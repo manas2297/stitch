@@ -126,10 +126,12 @@ func HandlePostGoals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := config.Read()
-	cfg.Goals = &body
-	if !config.Write(cfg) {
-		helpers.WriteJSONError(w, "Failed to save goals.", http.StatusInternalServerError)
+	err := config.Update(func(cfg *models.Config) error {
+		cfg.Goals = &body
+		return nil
+	})
+	if err != nil {
+		helpers.WriteJSONError(w, "Failed to save goals: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	helpers.WriteJSONResponse(w, body)

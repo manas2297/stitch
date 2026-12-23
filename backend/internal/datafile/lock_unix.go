@@ -1,6 +1,6 @@
 //go:build !windows
 
-package planner
+package datafile
 
 import (
 	"os"

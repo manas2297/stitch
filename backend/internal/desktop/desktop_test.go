@@ -16,7 +16,9 @@ import (
 // The webview has no API server to talk to: Wails must serve the UI from the embedded
 // assets and hand every /api request to the Go router.
 func TestAssetServerRoutesAPIToGo(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
 	assets := fstest.MapFS{"dist/index.html": {Data: []byte("<html>stitch</html>")}}
 	h, err := assetserver.NewAssetHandler(opts.Options{Assets: assets, Handler: server.Routes()}, nil)

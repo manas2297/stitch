@@ -2,6 +2,7 @@ package repos
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -132,6 +133,12 @@ func applyVisibility(list []models.Repo) {
 	}
 }
 
+var errRepoNotFound = errors.New("repo not found")
+
+func writeSaveError(w http.ResponseWriter, err error) {
+	helpers.WriteJSONError(w, "Failed to save config: "+err.Error(), http.StatusInternalServerError)
+}
+
 func HandlePostTabEnergies(w http.ResponseWriter, r *http.Request) {
 	var body map[string]string
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -139,13 +146,18 @@ func HandlePostTabEnergies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := config.Read()
-	cfg.TabEnergies = body
-	config.Write(cfg)
+	err := config.Update(func(cfg *models.Config) error {
+		cfg.TabEnergies = body
+		return nil
+	})
+	if err != nil {
+		writeSaveError(w, err)
+		return
+	}
 
 	helpers.WriteJSONResponse(w, map[string]interface{}{
 		"success":     true,
-		"tabEnergies": cfg.TabEnergies,
+		"tabEnergies": body,
 	})
 }
 
@@ -161,18 +173,21 @@ func HandlePostRepos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := config.Read()
-	repoData, err := addRepoToConfig(&cfg, body.Path, body.Owner, body.Name, body.IsMajorProject)
-	if err != nil {
-		helpers.WriteJSONError(w, err.Error(), http.StatusBadRequest)
+	var repoData models.Repo
+	var addErr error
+	err := config.Update(func(cfg *models.Config) error {
+		repoData, addErr = addRepoToConfig(cfg, body.Path, body.Owner, body.Name, body.IsMajorProject)
+		return addErr
+	})
+	if addErr != nil {
+		helpers.WriteJSONError(w, addErr.Error(), http.StatusBadRequest)
 		return
 	}
-
-	if config.Write(cfg) {
-		helpers.WriteJSONResponse(w, map[string]interface{}{"success": true, "repo": repoData})
-	} else {
-		helpers.WriteJSONError(w, "Failed to save config.", http.StatusInternalServerError)
+	if err != nil {
+		writeSaveError(w, err)
+		return
 	}
+	helpers.WriteJSONResponse(w, map[string]interface{}{"success": true, "repo": repoData})
 }
 
 func HandleDeleteRepos(w http.ResponseWriter, r *http.Request) {
@@ -186,19 +201,21 @@ func HandleDeleteRepos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := config.Read()
-	found := removeRepoFromConfig(&cfg, body.Path, body.Owner, body.Name)
-
-	if !found {
+	err := config.Update(func(cfg *models.Config) error {
+		if !removeRepoFromConfig(cfg, body.Path, body.Owner, body.Name) {
+			return errRepoNotFound
+		}
+		return nil
+	})
+	if errors.Is(err, errRepoNotFound) {
 		helpers.WriteJSONError(w, "Repository not found in config.", http.StatusNotFound)
 		return
 	}
-
-	if config.Write(cfg) {
-		helpers.WriteJSONResponse(w, map[string]interface{}{"success": true})
-	} else {
-		helpers.WriteJSONError(w, "Failed to update config.", http.StatusInternalServerError)
+	if err != nil {
+		writeSaveError(w, err)
+		return
 	}
+	helpers.WriteJSONResponse(w, map[string]interface{}{"success": true})
 }
 
 func HandleToggleMajor(w http.ResponseWriter, r *http.Request) {
@@ -212,38 +229,40 @@ func HandleToggleMajor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := config.Read()
-	index := -1
-
-	if body.Path != "" {
-		absBodyPath, _ := filepath.Abs(body.Path)
-		for idx, r := range cfg.Repos {
-			if r.Path != "" {
-				rAbs, _ := filepath.Abs(r.Path)
-				if strings.EqualFold(rAbs, absBodyPath) {
-					index = idx
-					break
-				}
-			}
+	var repo models.Repo
+	err := config.Update(func(cfg *models.Config) error {
+		index := findRepo(cfg.Repos, body.Path, body.Owner, body.Name)
+		if index == -1 {
+			return errRepoNotFound
 		}
-	} else if body.Owner != "" && body.Name != "" {
-		for idx, r := range cfg.Repos {
-			if r.Path == "" && strings.EqualFold(r.Owner, body.Owner) && strings.EqualFold(r.Name, body.Name) {
-				index = idx
-				break
-			}
-		}
-	}
-
-	if index == -1 {
+		cfg.Repos[index].IsMajorProject = !cfg.Repos[index].IsMajorProject
+		repo = cfg.Repos[index]
+		return nil
+	})
+	if errors.Is(err, errRepoNotFound) {
 		helpers.WriteJSONError(w, "Repo not found", http.StatusNotFound)
 		return
 	}
+	if err != nil {
+		writeSaveError(w, err)
+		return
+	}
+	helpers.WriteJSONResponse(w, map[string]interface{}{"success": true, "repo": repo})
+}
 
-	cfg.Repos[index].IsMajorProject = !cfg.Repos[index].IsMajorProject
-	config.Write(cfg)
-
-	helpers.WriteJSONResponse(w, map[string]interface{}{"success": true, "repo": cfg.Repos[index]})
+// findRepo returns the index of the local repo at path, or of the web-only owner/name, or -1.
+func findRepo(repos []models.Repo, path, owner, name string) int {
+	absPath, _ := filepath.Abs(path)
+	for i, r := range repos {
+		if path != "" {
+			if rAbs, _ := filepath.Abs(r.Path); r.Path != "" && strings.EqualFold(rAbs, absPath) {
+				return i
+			}
+		} else if owner != "" && name != "" && r.Path == "" && strings.EqualFold(r.Owner, owner) && strings.EqualFold(r.Name, name) {
+			return i
+		}
+	}
+	return -1
 }
 
 func HandleSetFocus(w http.ResponseWriter, r *http.Request) {
@@ -257,16 +276,20 @@ func HandleSetFocus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := config.Read()
+	focus := ""
 	if body.Path != "" {
-		absPath, _ := filepath.Abs(body.Path)
-		cfg.FocusProject = absPath
+		focus, _ = filepath.Abs(body.Path)
 	} else if body.Owner != "" && body.Name != "" {
-		cfg.FocusProject = fmt.Sprintf("%s/%s", body.Owner, body.Name)
-	} else {
-		cfg.FocusProject = ""
+		focus = fmt.Sprintf("%s/%s", body.Owner, body.Name)
 	}
 
-	config.Write(cfg)
-	helpers.WriteJSONResponse(w, map[string]interface{}{"success": true, "focusProject": cfg.FocusProject})
+	err := config.Update(func(cfg *models.Config) error {
+		cfg.FocusProject = focus
+		return nil
+	})
+	if err != nil {
+		writeSaveError(w, err)
+		return
+	}
+	helpers.WriteJSONResponse(w, map[string]interface{}{"success": true, "focusProject": focus})
 }

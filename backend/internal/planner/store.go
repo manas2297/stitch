@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"stitch/internal/config"
+	"stitch/internal/datafile"
 )
 
 var (
@@ -119,24 +119,17 @@ func NewID() string {
 // now is an RFC3339 timestamp with microseconds, so two updates in the same second stay distinct.
 func now() string { return time.Now().Format("2006-01-02T15:04:05.000000Z07:00") }
 
-// openDB loads the DB and holds it for this process and others (the app and `stitch mcp`
-// share the file) until unlock is called. The lock is a separate file because focus.json
-// is replaced on every write.
+// openDB loads the DB and holds it, for this process and others, until unlock is called.
 func openDB() (db DB, unlock func(), err error) {
 	mu.Lock()
-	f, err := os.OpenFile(dbFile()+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	release, err := datafile.Lock(dbFile())
 	if err != nil {
 		mu.Unlock()
 		return DB{}, nil, err
 	}
 	unlock = func() {
-		unlockFile(f)
-		f.Close()
+		release()
 		mu.Unlock()
-	}
-	if err := lockFile(f); err != nil {
-		unlock()
-		return DB{}, nil, fmt.Errorf("could not lock planner data: %w", err)
 	}
 	if db, err = readDB(); err != nil {
 		unlock()
@@ -190,25 +183,12 @@ func migrateNotes(db *DB) {
 	}
 }
 
-// writeDB writes via a temp file and rename so a crash never leaves half a file.
 func writeDB(db DB) error {
 	data, err := json.MarshalIndent(db, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(dbFile()), "focus.json.*.tmp") // created 0600
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op once renamed
-	_, err = tmp.Write(data)
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), dbFile())
+	return datafile.Write(dbFile(), data)
 }
 
 func contains(list []string, v string) bool {
