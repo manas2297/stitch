@@ -26,6 +26,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home) // HOME on Windows
 	// gh is logged out under the temp HOME; the dead proxy keeps any call it makes offline.
 	os.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	os.Unsetenv("GH_TOKEN")
@@ -33,13 +34,17 @@ func TestMain(m *testing.M) {
 
 	repoDir = filepath.Join(home, "widgets")
 	os.MkdirAll(repoDir, 0o755)
-	config.Write(models.Config{
-		Repos: []models.Repo{
+	err = config.Update(func(cfg *models.Config) error {
+		cfg.Repos = []models.Repo{
 			{Owner: "acme", Name: "widgets", Path: repoDir},
 			{Owner: "acme", Name: "web"},
-		},
-		FocusProject: repoDir,
+		}
+		cfg.FocusProject = repoDir
+		return nil
 	})
+	if err != nil {
+		panic(err)
+	}
 
 	code := m.Run()
 	os.RemoveAll(home)
@@ -160,10 +165,10 @@ func TestCreateTasks(t *testing.T) {
 		"repo": "acme/web",
 		"tasks": []map[string]any{
 			{"title": "Ship MCP", "status": "in-progress", "priority": "high", "tags": []string{"#ai"}},
-			{"title": "Write docs", "checklist": []map[string]any{{"text": "README"}}},
+			{"title": "Write docs", "checklist": []map[string]any{{"id": "c1", "text": "README"}}},
 		},
 	}, &created)
-	if len(created) != 2 || created[0].Project != "acme/web" || created[0].Status != "in-progress" || created[0].Tags[0] != "ai" || len(created[1].Checklist) != 1 {
+	if len(created) != 2 || created[0].Project != "acme/web" || created[0].Status != "in-progress" || created[0].Tags[0] != "ai" || len(created[1].Checklist) != 1 || created[1].Checklist[0].ID != "c1" {
 		t.Errorf("create_tasks = %+v", created)
 	}
 	if out, isErr := callTool(t, "create_tasks", map[string]any{"tasks": []map[string]any{{"title": "x", "status": "someday"}}}); !isErr {
@@ -257,6 +262,48 @@ func TestPages(t *testing.T) {
 	} {
 		if out, isErr := callTool(t, name, args); !isErr {
 			t.Errorf("%s %v should fail, got %s", name, args, out)
+		}
+	}
+}
+
+func TestPageDocumentIsChecked(t *testing.T) {
+	const good = `{"type":"doc","content":[{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Now"}]},` +
+		`{"type":"taskList","content":[{"type":"taskItem","attrs":{"checked":true},"content":[{"type":"paragraph","content":[{"type":"text","marks":[{"type":"bold"},{"type":"link","attrs":{"href":"https://x.dev"}}],"text":"done"}]}]}]},` +
+		`{"type":"codeBlock","attrs":{"language":null},"content":[{"type":"text","text":"x := 1"}]},{"type":"horizontalRule"},{"type":"paragraph"}]}`
+	var page store.Page
+	mustCall(t, "create_page", map[string]any{"title": "Doc", "content": good}, &page)
+	mustCall(t, "update_page", map[string]any{"id": page.ID, "content": good}, nil)
+
+	for _, bad := range []string{
+		`{"type":"doc","content":[{"type":"nope"}]}`,
+		`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a","marks":[{"type":"blink"}]}]}]}`,
+		`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":""}]}]}`,
+		`{"type":"doc","content":[{"type":"text","text":"loose"}]}`,
+		`{"type":"doc","content":[{"type":"paragraph"`,
+		`{"type":"paragraph"}`,
+	} {
+		if out, isErr := callTool(t, "update_page", map[string]any{"id": page.ID, "content": bad}); !isErr {
+			t.Errorf("update_page accepted %s: %s", bad, out)
+		}
+		if out, isErr := callTool(t, "create_page", map[string]any{"title": "Bad", "content": bad}); !isErr {
+			t.Errorf("create_page accepted %s: %s", bad, out)
+		}
+	}
+	if got, err := store.GetPage(page.ID); err != nil || got.Content != good {
+		t.Errorf("page changed by a rejected update: %+v, %v", got, err)
+	}
+}
+
+func TestDotIDsAreErrors(t *testing.T) {
+	for _, id := range []string{".", ".."} {
+		for name, args := range map[string]map[string]any{
+			"get_page":    {"id": id},
+			"update_page": {"id": id, "title": "x"},
+			"update_task": {"id": id, "patch": map[string]any{"title": "x"}},
+		} {
+			if out, isErr := callTool(t, name, args); !isErr {
+				t.Errorf("%s with id %q should fail, got %s", name, id, out)
+			}
 		}
 	}
 }

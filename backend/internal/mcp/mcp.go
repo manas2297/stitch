@@ -53,7 +53,7 @@ func call(method, target string, body any) (json.RawMessage, error) {
 	rec := httptest.NewRecorder()
 	routes.ServeHTTP(rec, req)
 	data := bytes.TrimSpace(rec.Body.Bytes())
-	if rec.Code >= 400 {
+	if rec.Code < 200 || rec.Code > 299 { // the router redirects ids like ".."
 		var e struct {
 			Error string `json:"error"`
 		}
@@ -148,6 +148,7 @@ func taskFields() map[string]*jsonschema.Schema {
 			Type:        "array",
 			Description: "Checklist; replaces the existing list.",
 			Items: object(map[string]*jsonschema.Schema{
+				"id":   str("Item id; send it back to keep an existing item."),
 				"text": str("Item text."),
 				"done": {Type: "boolean"},
 			}, "text"),
@@ -380,6 +381,9 @@ func NewServer() *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := checkPageContent(in.Content); err != nil {
+			return nil, nil, err
+		}
 		data, err := call("POST", "/api/focus/pages", map[string]any{"project": projectKey(r), "title": in.Title, "content": in.Content, "pinned": in.Pinned})
 		if err != nil {
 			return nil, nil, err
@@ -407,6 +411,11 @@ func NewServer() *mcp.Server {
 	}) (*mcp.CallToolResult, any, error) {
 		if in.Title == nil && in.Content == nil && in.Pinned == nil {
 			return nil, nil, errors.New("pass at least one of title, content or pinned")
+		}
+		if in.Content != nil {
+			if err := checkPageContent(*in.Content); err != nil {
+				return nil, nil, err
+			}
 		}
 		data, err := call("PATCH", "/api/focus/pages/"+url.PathEscape(in.ID), in)
 		if err != nil {
