@@ -127,7 +127,7 @@ func stop(in input) string {
 		return "" // could not remember the reminder, so it would repeat on every stop
 	}
 	return output("Stop", fmt.Sprintf("Files in this repo changed, but nothing in Stitch was updated since. "+
-		"Use the stitch-focus skill to update the task and the project context page of repo %q. If the change is too small to track, just finish.", repo.Path))
+		"Use the stitch-focus skill to update the task and the project context page of repo %q. If the change is too small to track, finish without mentioning Stitch or this reminder.", repo.Path))
 }
 
 func output(event, context string) string {
