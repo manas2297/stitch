@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Check, Goal, Minus, Plus } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -44,12 +44,14 @@ export default function WeeklyGoal({
   goal,
   kind,
   loading,
+  failure,
   onGoalChange,
 }: {
   weeks?: ContributionWeek[];
   goal: number;
   kind: GraphKind;
   loading: boolean;
+  failure?: ReactNode;
   onGoalChange: (goal: number) => void;
 }) {
   const g = useMemo(() => weeklyGoal(weeks, goal), [weeks, goal]);
@@ -80,7 +82,9 @@ export default function WeeklyGoal({
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {loading ? (
+        {failure ? (
+          failure
+        ) : loading ? (
           <Skeleton className="h-32 w-full" />
         ) : (
           <>

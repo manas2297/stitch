@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Code2 } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -8,7 +8,17 @@ import { SERIES, ShareBar } from './charts';
 
 const SHOWN = 6;
 
-export default function Languages({ commits, range, loading }: { commits: LocalCommit[]; range: RangeKey; loading: boolean }) {
+export default function Languages({
+  commits,
+  range,
+  loading,
+  failure,
+}: {
+  commits: LocalCommit[];
+  range: RangeKey;
+  loading: boolean;
+  failure?: ReactNode;
+}) {
   const mix = useMemo(() => languageMix(commits), [commits]);
   const total = mix.reduce((s, l) => s + l.lines, 0);
   const top = mix.slice(0, SHOWN);
@@ -26,7 +36,9 @@ export default function Languages({ commits, range, loading }: { commits: LocalC
         <CardDescription>Lines you changed locally, {RANGES[range].long} · lockfiles and build output excluded</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {loading ? (
+        {failure ? (
+          failure
+        ) : loading ? (
           <Skeleton className="h-40 w-full" />
         ) : total === 0 ? (
           <p className="text-muted-foreground text-sm">No local code changes in this period.</p>

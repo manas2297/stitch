@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { ArrowRight, ArrowUpFromLine, FilePen, GitBranch, Globe, HeartPulse, Laptop, Star, Target } from 'lucide-react';
 
 import { Badge } from '@/components/ui/Badge';
@@ -24,6 +24,7 @@ export default function ProjectPulse({
   onFocus,
   onManage,
   loading,
+  failure,
 }: {
   repos: any[];
   local: ContributionGraph | null;
@@ -35,6 +36,7 @@ export default function ProjectPulse({
   onFocus: (value: string) => void;
   onManage: () => void;
   loading: boolean;
+  failure?: ReactNode;
 }) {
   const rows = useMemo(
     () => buildRepoRows({ repos, local, githubMonth, focusProject, currentUser, since: rangeStart }).sort(compareRows),
@@ -71,7 +73,9 @@ export default function ProjectPulse({
         </CardAction>
       </CardHeader>
 
-      {loading ? (
+      {failure ? (
+        <div className="p-4">{failure}</div>
+      ) : loading ? (
         <div className="flex flex-col gap-3 p-4">
           {Array.from({ length: 4 }).map((_, i) => (
             <Skeleton key={i} className="h-9 w-full" />

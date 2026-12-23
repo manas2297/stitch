@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { ExternalLink, Lock, Trophy } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -20,11 +21,13 @@ export default function TopRepos({
   kind,
   range,
   loading,
+  failure,
 }: {
   repos: RepoShare[];
   kind: GraphKind;
   range: RangeKey;
   loading: boolean;
+  failure?: ReactNode;
 }) {
   const top = repos.slice(0, 6);
   const total = repos.reduce((s, r) => s + r.count, 0);
@@ -42,7 +45,9 @@ export default function TopRepos({
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {loading ? (
+        {failure ? (
+          failure
+        ) : loading ? (
           <Skeleton className="h-36 w-full" />
         ) : top.length === 0 ? (
           <p className="text-muted-foreground text-sm">No commits in this period.</p>

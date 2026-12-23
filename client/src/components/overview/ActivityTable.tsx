@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -138,11 +138,15 @@ export default function ActivityTable({
   issues,
   repoNames,
   loading,
+  prsFailure,
+  issuesFailure,
 }: {
   prs: any[];
   issues: any[];
   repoNames: string[];
   loading: boolean;
+  prsFailure?: ReactNode;
+  issuesFailure?: ReactNode;
 }) {
   const [kind, setKind] = useState<Kind>('prs');
   const [selectedRepo, setSelectedRepo] = useState(ALL);
@@ -174,6 +178,7 @@ export default function ActivityTable({
   const start = safePage * ROWS_PER_PAGE;
   const end = Math.min(start + ROWS_PER_PAGE, items.length);
   const visible = items.slice(start, end);
+  const failure = kind === 'prs' ? prsFailure : issuesFailure;
   const noun = kind === 'prs' ? 'pull requests' : 'issues';
 
   return (
@@ -189,11 +194,11 @@ export default function ActivityTable({
           <TabsList>
             <TabsTrigger value="prs" className="gap-2">
               <GitPullRequest /> Pull Requests
-              {!loading && <span className="bg-background/70 rounded-full px-1.5 text-[0.7rem]">{filteredPrs.length}</span>}
+              {!loading && !prsFailure && <span className="bg-background/70 rounded-full px-1.5 text-[0.7rem]">{filteredPrs.length}</span>}
             </TabsTrigger>
             <TabsTrigger value="issues" className="gap-2">
               <AlertCircle /> Issues
-              {!loading && <span className="bg-background/70 rounded-full px-1.5 text-[0.7rem]">{filteredIssues.length}</span>}
+              {!loading && !issuesFailure && <span className="bg-background/70 rounded-full px-1.5 text-[0.7rem]">{filteredIssues.length}</span>}
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -250,7 +255,9 @@ export default function ActivityTable({
         </div>
       </div>
 
-      {loading ? (
+      {failure ? (
+        <div className="p-4">{failure}</div>
+      ) : loading ? (
         <div className="flex flex-col gap-3 p-4">
           {Array.from({ length: 5 }).map((_, i) => (
             <Skeleton key={i} className="h-8 w-full" />
