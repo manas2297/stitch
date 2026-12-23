@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"stitch/internal/desktop"
+	"stitch/internal/hook"
 	"stitch/internal/mcp"
 )
 
@@ -19,6 +20,13 @@ func main() {
 		if err := mcp.Run(context.Background()); err != nil {
 			fmt.Fprintln(os.Stderr, "mcp:", err)
 			os.Exit(1)
+		}
+		return
+	}
+	// `stitch hook session-start|stop` answers the Claude Code plugin's hooks.
+	if len(os.Args) > 1 && os.Args[1] == "hook" {
+		if len(os.Args) > 2 {
+			hook.Run(os.Args[2])
 		}
 		return
 	}
