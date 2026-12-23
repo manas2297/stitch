@@ -52,6 +52,7 @@ stitch/
 │   ├── dist/                       # Vite build output (embedded into desktop app)
 │   └── internal/
 │       ├── config/                 # config.json I/O + DataDir() (~/.stitch, where all user data lives)
+│       ├── datafile/               # Cross-process lock + atomic write for the JSON files in ~/.stitch
 │       ├── build/                  # Build/lint runner; output streamed to the UI as Wails events
 │       ├── desktop/                # Wails bootstrap (desktop.go) + JS bindings (app.go)
 │       ├── mcp/                    # MCP server over stdio; each tool calls server.Routes() in-process
@@ -165,7 +166,7 @@ All Go logic lives inside `backend/`. Each feature area is a sub-package under `
 |------|---------|
 | New REST endpoint | Create `backend/internal/server/<feature>/handler.go`, register route in `router.go` |
 | Shared data types | Add struct to `backend/internal/models/models.go` |
-| Read/write config.json | Add functionality to `backend/internal/config/config.go` |
+| Read/write config.json | `config.Read()`; change it only through `config.Update()`, which locks the file |
 | Shell execution / CLI commands | Use `shell.RunCmd(command, workingDir)` from `backend/internal/shell/shell.go` |
 | Desktop-native bindings | Implement in `backend/internal/desktop/app.go` (exposed to JS via Wails runtime) |
 
