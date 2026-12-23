@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { GitMerge } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -33,12 +33,14 @@ export default function Delivery({
   stats,
   range,
   loading,
+  failure,
 }: {
   merged: SearchPR[];
   openCount: number;
   stats: RangeStats | null;
   range: RangeKey;
   loading: boolean;
+  failure?: ReactNode;
 }) {
   const d = useMemo(() => {
     if (!stats) return null;
@@ -69,7 +71,9 @@ export default function Delivery({
         <CardDescription>How fast your pull requests merge, {RANGES[range].long}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-5">
-        {loading || !d ? (
+        {failure ? (
+          failure
+        ) : loading || !d ? (
           <Skeleton className="h-40 w-full" />
         ) : d.current.length === 0 ? (
           <p className="text-muted-foreground text-sm">

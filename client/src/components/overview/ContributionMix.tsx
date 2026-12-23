@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { PieChart } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -7,7 +7,17 @@ import { RANGES, type GitHubWindow, type RangeKey } from '@/lib/contributions';
 import { cn } from '@/lib/utils';
 import { NEUTRAL, SERIES } from './charts';
 
-export default function ContributionMix({ window, range, loading }: { window?: GitHubWindow; range: RangeKey; loading: boolean }) {
+export default function ContributionMix({
+  window,
+  range,
+  loading,
+  failure,
+}: {
+  window?: GitHubWindow;
+  range: RangeKey;
+  loading: boolean;
+  failure?: ReactNode;
+}) {
   const [hover, setHover] = useState<number | null>(null);
 
   const parts = window
@@ -41,7 +51,9 @@ export default function ContributionMix({ window, range, loading }: { window?: G
         <CardDescription>What your GitHub activity was made of, {RANGES[range].long}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {loading ? (
+        {failure ? (
+          failure
+        ) : loading ? (
           <Skeleton className="h-28 w-full" />
         ) : !window || total === 0 ? (
           <p className="text-muted-foreground text-sm">No GitHub contributions in this period.</p>

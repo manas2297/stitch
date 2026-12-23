@@ -51,7 +51,7 @@ const windowFields = `
 	}`
 
 func HandleGetGitHubContributions(w http.ResponseWriter, r *http.Request) {
-	userRes := shell.RunCmd("gh api user --jq .login", "")
+	userRes := runGH("gh api user --jq .login", shell.DefaultTimeout)
 	if !userRes.Success || userRes.Stdout == "" {
 		helpers.WriteJSONError(w, "Failed to retrieve authenticated GitHub user.", http.StatusInternalServerError)
 		return
@@ -84,8 +84,8 @@ func HandleGetGitHubContributions(w http.ResponseWriter, r *http.Request) {
 	quarter := now.AddDate(0, 0, -90).Format(time.RFC3339)
 
 	cleanGql := strings.Join(strings.Fields(query), " ")
-	gqlRes := shell.RunCmdTimeout(fmt.Sprintf(`gh api graphql -f query='%s' -f login='%s' -f month='%s' -f quarter='%s'`,
-		cleanGql, username, month, quarter), "", 90*time.Second)
+	gqlRes := runGH(fmt.Sprintf(`gh api graphql -f query='%s' -f login='%s' -f month='%s' -f quarter='%s'`,
+		cleanGql, username, month, quarter), 90*time.Second)
 	if !gqlRes.Success {
 		helpers.WriteJSONError(w, "Failed to fetch contribution graph.", http.StatusInternalServerError)
 		return

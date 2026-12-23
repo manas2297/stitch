@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Clock } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -15,7 +15,17 @@ function Fact({ label, value }: { label: string; value: string }) {
   );
 }
 
-export default function CodingRhythm({ commits, range, loading }: { commits: LocalCommit[]; range: RangeKey; loading: boolean }) {
+export default function CodingRhythm({
+  commits,
+  range,
+  loading,
+  failure,
+}: {
+  commits: LocalCommit[];
+  range: RangeKey;
+  loading: boolean;
+  failure?: ReactNode;
+}) {
   const r = useMemo(() => rhythm(commits), [commits]);
   const pct = (v: number) => `${Math.round(v * 100)}%`;
 
@@ -35,7 +45,9 @@ export default function CodingRhythm({ commits, range, loading }: { commits: Loc
         <CardDescription>When you commit locally, {RANGES[range].long}</CardDescription>
       </CardHeader>
       <CardContent>
-        {loading ? (
+        {failure ? (
+          failure
+        ) : loading ? (
           <Skeleton className="h-40 w-full" />
         ) : r.total === 0 ? (
           <p className="text-muted-foreground text-sm">No local commits in this period. Add local repositories to see your rhythm.</p>

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,15 +17,6 @@ import (
 )
 
 const defaultActiveDaysPerWeek = 5
-
-// ghJSON runs a gh command and decodes its JSON output, returning an empty list on failure.
-func ghJSON(cmd string, dir string) []map[string]interface{} {
-	out := []map[string]interface{}{}
-	if res := shell.RunCmd(cmd, dir); res.Success && res.Stdout != "" {
-		json.Unmarshal([]byte(res.Stdout), &out)
-	}
-	return out
-}
 
 // focusRepoTarget resolves the configured focus project to a GitHub repo and branch.
 func focusRepoTarget(cfg models.Config) (repo string, branch string) {
@@ -47,60 +39,57 @@ func focusRepoTarget(cfg models.Config) (repo string, branch string) {
 }
 
 // HandleGetDelivery gathers what's waiting on the user and how fast their PRs ship.
+// Queries fail independently: a failed one is null and named in "failed", so it can't pass for an empty answer.
 func HandleGetDelivery(w http.ResponseWriter, r *http.Request) {
 	cfg := config.Read()
 	since := time.Now().AddDate(-1, 0, 0).Format("2006-01-02")
 
-	var (
-		wg             sync.WaitGroup
-		authoredOpen   []map[string]interface{}
-		reviewRequests []map[string]interface{}
-		merged         []map[string]interface{}
-		assignedIssues []map[string]interface{}
-		runs           []map[string]interface{}
-	)
 	focusRepo, focusBranch := focusRepoTarget(cfg)
-
-	jobs := []func(){
-		func() {
-			authoredOpen = ghJSON(`gh search prs --author=@me --state=open --limit=50 --json number,title,repository,url,createdAt,updatedAt,isDraft`, "")
-		},
-		func() {
-			reviewRequests = ghJSON(`gh search prs --review-requested=@me --state=open --limit=30 --json number,title,repository,url,createdAt,author`, "")
-		},
-		func() {
-			merged = ghJSON(fmt.Sprintf(`gh search prs --author=@me --merged --merged-at=">=%s" --limit=200 --json number,title,repository,url,createdAt,closedAt`, since), "")
-		},
-		func() {
-			assignedIssues = ghJSON(`gh search issues --assignee=@me --state=open --limit=50 --json number,title,repository,url,createdAt,updatedAt`, "")
-		},
-		func() {
-			if focusRepo == "" {
-				return
-			}
-			cmd := fmt.Sprintf(`gh run list -R "%s" --limit 10 --json status,conclusion,workflowName,displayTitle,url,headBranch,createdAt`, focusRepo)
-			runs = ghJSON(cmd, "")
-		},
+	queries := map[string]string{
+		"authoredOpen":   `gh search prs --author=@me --state=open --limit=50 --json number,title,repository,url,createdAt,updatedAt,isDraft`,
+		"reviewRequests": `gh search prs --review-requested=@me --state=open --limit=30 --json number,title,repository,url,createdAt,author`,
+		"merged":         fmt.Sprintf(`gh search prs --author=@me --merged --merged-at=">=%s" --limit=200 --json number,title,repository,url,createdAt,closedAt`, since),
+		"assignedIssues": `gh search issues --assignee=@me --state=open --limit=50 --json number,title,repository,url,createdAt,updatedAt`,
 	}
-	for _, job := range jobs {
+	if focusRepo != "" {
+		queries["focus"] = fmt.Sprintf(`gh run list -R "%s" --limit 10 --json status,conclusion,workflowName,displayTitle,url,headBranch,createdAt`, focusRepo)
+	}
+
+	var (
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		failed = []string{}
+		lists  = map[string][]map[string]interface{}{}
+	)
+	for key, cmd := range queries {
 		wg.Add(1)
-		go func(f func()) {
+		go func(key, cmd string) {
 			defer wg.Done()
-			f()
-		}(job)
+			list, res := ghJSON(cmd)
+			mu.Lock()
+			defer mu.Unlock()
+			lists[key] = list
+			// A focus repo can be permanently unreadable (deleted, no access), which a retry
+			// won't fix, so its runs only count as failed when GitHub couldn't be reached.
+			if list == nil && (key != "focus" || isConnectionError(res) || timedOut(res)) {
+				failed = append(failed, key)
+			}
+		}(key, cmd)
 	}
 	wg.Wait()
+	sort.Strings(failed)
 
 	helpers.WriteJSONResponse(w, map[string]interface{}{
-		"authoredOpen":   authoredOpen,
-		"reviewRequests": reviewRequests,
-		"merged":         merged,
-		"assignedIssues": assignedIssues,
+		"authoredOpen":   lists["authoredOpen"],
+		"reviewRequests": lists["reviewRequests"],
+		"merged":         lists["merged"],
+		"assignedIssues": lists["assignedIssues"],
 		"focus": map[string]interface{}{
 			"repo":   focusRepo,
 			"branch": focusBranch,
-			"runs":   runs,
+			"runs":   lists["focus"],
 		},
+		"failed": failed,
 	})
 }
 

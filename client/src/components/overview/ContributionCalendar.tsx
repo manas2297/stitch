@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { CalendarDays } from "lucide-react";
 
 import {
@@ -198,12 +204,14 @@ function Heatmap({
 export default function ContributionCalendar({
   stats,
   loading,
+  failure,
   kind,
   range,
   username,
 }: {
   stats: RangeStats | null;
   loading: boolean;
+  failure?: ReactNode;
   kind: GraphKind;
   range: RangeKey;
   username?: string;
@@ -217,7 +225,9 @@ export default function ContributionCalendar({
           <CalendarDays className="size-4" /> Contribution activity
         </CardTitle>
         <CardDescription>
-          {loading || !stats ? (
+          {failure ? (
+            "Activity unavailable"
+          ) : loading || !stats ? (
             "Loading activity…"
           ) : (
             <>
@@ -232,7 +242,9 @@ export default function ContributionCalendar({
         </CardDescription>
       </CardHeader>
       <CardContent>
-        {loading ? (
+        {failure ? (
+          failure
+        ) : loading ? (
           <Skeleton className="h-36 w-full" />
         ) : !stats ? (
           <p className="text-muted-foreground py-2 text-sm">
