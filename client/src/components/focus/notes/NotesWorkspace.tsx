@@ -6,13 +6,15 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ageOf } from '@/lib/age';
+import { plainText } from '@/lib/noteContent';
+import { createPageSync } from '@/lib/pageSync';
 import type { Page } from '@/lib/planner';
 import type { Planner } from '@/lib/usePlanner';
 import { cn } from '@/lib/utils';
 import { confirmDialog } from '../../../helper/confirm';
 import { useToast } from '../../Toast';
 import { PAGE_ICONS, TEMPLATES } from './commands';
-import RichEditor, { plainText } from './RichEditor';
+import RichEditor from './RichEditor';
 
 const pageTitle = (p: Page) => p.title || 'Untitled';
 const storageKey = (project: string) => `stitch.notes.page.${project}`;
@@ -69,51 +71,30 @@ function PageView({ page, planner, onDelete }: { page: Page; planner: Planner; o
 
   useEffect(() => setTitle(page.title), [page.id, page.title]);
 
-  // The page version the open editor is based on. When the page changes elsewhere (e.g. Claude
-  // over MCP), a new version is loaded; the old editor flushes unsaved text against its own version.
-  const [version, setVersion] = useState(0);
-  const loaded = useRef({ content: page.content, updatedAt: page.updatedAt });
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  const [sync] = useState(() =>
+    createPageSync<Partial<Page>>(page, {
+      update: (patch, expectedUpdatedAt) => planner.updatePage(page.id, patch, expectedUpdatedAt),
+      keepCopy: async (content) => {
+        const copyTitle = `${pageTitle(pageRef.current)} (conflicted copy)`;
+        await planner.createPage({ title: copyTitle, icon: pageRef.current.icon, content });
+        await planner.reload();
+        toast(`This page was changed elsewhere. Your text was saved as "${copyTitle}".`, 'info');
+      },
+      onStatus: (status, err) => {
+        setSaving(status);
+        if (err) toast(`Not saved: ${err.message}`, 'error');
+      },
+    }),
+  );
+  const save = sync.save;
+  // Reopening the editor flushes its unsaved text against the version it was opened with.
+  const [editorKey, setEditorKey] = useState(0);
   useEffect(() => {
-    if (Date.parse(page.updatedAt) <= Date.parse(loaded.current.updatedAt)) return;
-    if (page.content === loaded.current.content) {
-      loaded.current.updatedAt = page.updatedAt;
-    } else {
-      loaded.current = { content: page.content, updatedAt: page.updatedAt };
-      setVersion((v) => v + 1);
-    }
+    if (sync.receive(page)) setEditorKey((k) => k + 1);
   }, [page.content, page.updatedAt]);
-
-  // Saves run one at a time, so each knows the version the previous one produced.
-  const queue = useRef(Promise.resolve());
-  const save = (patch: Partial<Page>, base?: { content: string; updatedAt: string }) => {
-    queue.current = queue.current.then(async () => {
-      setSaving('saving');
-      try {
-        if (base) base.content = patch.content;
-        const saved = await planner.updatePage(page.id, patch, base?.updatedAt);
-        if (saved.content === loaded.current.content) loaded.current.updatedAt = saved.updatedAt;
-        setSaving('saved');
-      } catch (err) {
-        if (err.status === 409) return keepAsCopy(patch.content);
-        setSaving('error');
-        toast(`Not saved: ${err.message}`, 'error');
-      }
-    });
-  };
-
-  const keepAsCopy = async (content: string) => {
-    const copyTitle = `${pageTitle(page)} (conflicted copy)`;
-    try {
-      await planner.createPage({ title: copyTitle, icon: page.icon, content });
-      await planner.reload();
-      setSaving('idle');
-      toast(`This page was changed elsewhere. Your text was saved as "${copyTitle}".`, 'info');
-    } catch (err) {
-      setSaving('error');
-      toast(`Not saved: ${err.message}`, 'error');
-    }
-  };
-  const base = loaded.current;
+  const version = sync.version();
 
   return (
     <article className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-2 sm:px-8">
@@ -179,11 +160,11 @@ function PageView({ page, planner, onDelete }: { page: Page; planner: Planner; o
       />
       <div className="pt-3 pb-24">
         <RichEditor
-          key={version}
+          key={editorKey}
           content={page.content}
           autoFocus={!page.content}
           onStats={(s) => setWords(s.words)}
-          onChange={(content) => save({ content }, base)}
+          onChange={(content) => save({ content }, version)}
           onCreateTask={async (taskTitle) => {
             try {
               await planner.createTasks([{ title: taskTitle, status: 'todo', tags: ['notes'] }]);
