@@ -1,0 +1,14 @@
+{
+  "name": "stitch",
+  "description": "Claude Code plugin for the Stitch desktop app",
+  "owner": {
+    "name": "Manas Yadav"
+  },
+  "plugins": [
+    {
+      "name": "stitch",
+      "source": "./claude-plugin",
+      "description": "Keeps Stitch's Focus tasks and project context page up to date while you work in Claude Code"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "description": "Notes the repo at session start and asks for a Stitch update if work was done without one",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "b=\"${STITCH_BIN-/Applications/Stitch.app/Contents/MacOS/Stitch}\"; [ ! -d \"$HOME/.stitch/hooks\" ] || [ ! -x \"$b\" ] || \"$b\" hook session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "b=\"${STITCH_BIN-/Applications/Stitch.app/Contents/MacOS/Stitch}\"; [ ! -d \"$HOME/.stitch/hooks\" ] || [ ! -x \"$b\" ] || \"$b\" hook stop",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

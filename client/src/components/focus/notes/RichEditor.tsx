@@ -2,52 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { EditorContent, useEditor, useEditorState, type Editor, type JSONContent } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
-import StarterKit from '@tiptap/starter-kit';
 import { CharacterCount, Placeholder } from '@tiptap/extensions';
-import { TaskList } from '@tiptap/extension-task-list';
-import { TaskItem } from '@tiptap/extension-task-item';
-import { Highlight } from '@tiptap/extension-highlight';
-import { TableKit } from '@tiptap/extension-table';
-import { CodeBlockLowlight } from '@tiptap/extension-code-block-lowlight';
-import { common, createLowlight } from 'lowlight';
 import { Bold, Code, Highlighter, Italic, Link2, ListPlus, Strikethrough, Underline } from 'lucide-react';
 
+import { canOpen, contentExtensions, parseStoredContent, plainText } from '@/lib/noteContent';
+import { createAutosave } from '@/lib/pageSync';
 import { cn } from '@/lib/utils';
 import { matchCommands, type SlashCommand } from './commands';
-
-const lowlight = createLowlight(common);
-
-/** Stored content is editor JSON; older pages hold HTML (templates) or plain text (scratchpad). */
-export function parseStoredContent(content: string): JSONContent | string {
-  const trimmed = content.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('{')) {
-    try {
-      const doc = JSON.parse(trimmed);
-      if (doc?.type === 'doc') return doc;
-    } catch {
-      /* fall through to plain text */
-    }
-  }
-  if (trimmed.startsWith('<')) return trimmed;
-  return {
-    type: 'doc',
-    content: content.split('\n').map((line) => (line ? { type: 'paragraph', content: [{ type: 'text', text: line }] } : { type: 'paragraph' })),
-  };
-}
-
-/** Plain text of a stored page, for search and previews. */
-export function plainText(content: string) {
-  const parsed = parseStoredContent(content);
-  if (typeof parsed === 'string') return parsed.replace(/<[^>]+>/g, ' ');
-  const out: string[] = [];
-  const walk = (n: JSONContent) => {
-    if (n.text) out.push(n.text);
-    n.content?.forEach(walk);
-  };
-  walk(parsed);
-  return out.join(' ');
-}
 
 interface SlashState {
   query: string;
@@ -221,19 +182,30 @@ function SelectionToolbar({ editor, onCreateTask }: { editor: Editor; onCreateTa
   );
 }
 
-export default function RichEditor({
-  content,
-  onChange,
-  onCreateTask,
-  onStats,
-  autoFocus,
-}: {
+interface RichEditorProps {
   content: string;
-  onChange: (json: string) => void;
+  /** Resolves to whether the text was stored; if not, it is sent again later. */
+  onChange: (json: string) => Promise<boolean>;
   onCreateTask?: (title: string) => void;
   onStats?: (s: { words: number }) => void;
   autoFocus?: boolean;
-}) {
+}
+
+/** Opens stored content once per mount; content it cannot open is shown as text and never saved over. */
+export default function RichEditor(props: RichEditorProps) {
+  const [opens] = useState(() => canOpen(props.content));
+  if (opens) return <Editing {...props} />;
+  return (
+    <div className="flex flex-col gap-3 text-sm">
+      <p role="alert" className="bg-muted rounded-md border px-3 py-2">
+        This page has content the editor can't open, so editing is off to keep it safe. Its text is shown below.
+      </p>
+      <p className="whitespace-pre-wrap">{plainText(props.content)}</p>
+    </div>
+  );
+}
+
+function Editing({ content, onChange, onCreateTask, onStats, autoFocus }: RichEditorProps) {
   const [slash, setSlash] = useState<SlashState | null>(null);
   const [active, setActive] = useState(0);
   const items = useMemo(() => (slash ? matchCommands(slash.query) : []), [slash]);
@@ -243,17 +215,8 @@ export default function RichEditor({
   slashRef.current = { slash, items, active };
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  // Latest unsaved document, kept outside the editor so it can be flushed even after teardown.
-  const pending = useRef<JSONContent | null>(null);
-  const flush = () => {
-    clearTimeout(timer.current);
-    if (pending.current) {
-      const doc = pending.current;
-      pending.current = null;
-      onChangeRef.current(JSON.stringify(doc));
-    }
-  };
+  // Holds the latest unsaved document outside the editor, so it can be flushed even after teardown.
+  const [autosave] = useState(() => createAutosave<JSONContent>((doc) => onChangeRef.current(JSON.stringify(doc))));
 
   const run = (editor: Editor, cmd: SlashCommand) => {
     const s = slashRef.current.slash;
@@ -279,16 +242,7 @@ export default function RichEditor({
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({
-        codeBlock: false,
-        link: { openOnClick: false, autolink: true, defaultProtocol: 'https' },
-        heading: { levels: [1, 2, 3] },
-      }),
-      CodeBlockLowlight.configure({ lowlight, defaultLanguage: null }),
-      TaskList,
-      TaskItem.configure({ nested: true }),
-      Highlight,
-      TableKit.configure({ table: { resizable: true } }),
+      ...contentExtensions,
       CharacterCount,
       Placeholder.configure({
         placeholder: ({ node }) => (node.type.name === 'heading' ? `Heading ${node.attrs.level}` : "Write, or type '/' for blocks…"),
@@ -322,14 +276,12 @@ export default function RichEditor({
     onUpdate: ({ editor: e }) => {
       detectSlash(e);
       onStats?.({ words: e.storage.characterCount.words() });
-      pending.current = e.getJSON();
-      clearTimeout(timer.current);
-      timer.current = setTimeout(flush, 600);
+      autosave.change(e.getJSON());
     },
     onSelectionUpdate: ({ editor: e }) => detectSlash(e),
     onBlur: () => {
       setSlash(null);
-      flush();
+      autosave.flush();
     },
     onCreate: ({ editor: e }) => onStats?.({ words: e.storage.characterCount.words() }),
   });
@@ -338,7 +290,7 @@ export default function RichEditor({
 
   // Flush a pending save when the page closes or switches.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => flush, []);
+  useEffect(() => () => void autosave.flush(), []);
 
   if (!editor) return null;
 

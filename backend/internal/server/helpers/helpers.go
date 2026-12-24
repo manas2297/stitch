@@ -24,8 +24,8 @@ func WriteJSONResponse(w http.ResponseWriter, data interface{}) {
 func WriteJSONError(w http.ResponseWriter, errMsg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	escapedMsg := strings.ReplaceAll(errMsg, `"`, `\"`)
-	w.Write([]byte(fmt.Sprintf(`{"error":"%s"}`, escapedMsg)))
+	data, _ := json.Marshal(map[string]string{"error": errMsg})
+	w.Write(data)
 }
 
 // FindRepoByOwnerName searches for a repository in the config by Owner and Name.

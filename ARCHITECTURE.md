@@ -46,14 +46,18 @@ flowchart LR
 ```
 stitch/
 ├── backend/                        # ── BACKEND ──
-│   ├── main.go                     # Entrypoint: starts the Wails desktop app
+│   ├── main.go                     # Entrypoint: starts the Wails desktop app, `stitch mcp` or `stitch hook`
 │   ├── wails.json                  # Wails desktop packaging config
 │   ├── go.mod / go.sum             # Go dependencies
 │   ├── dist/                       # Vite build output (embedded into desktop app)
 │   └── internal/
 │       ├── config/                 # config.json I/O + DataDir() (~/.stitch, where all user data lives)
+│       ├── datafile/               # Cross-process lock + atomic write for the JSON files in ~/.stitch
 │       ├── build/                  # Build/lint runner; output streamed to the UI as Wails events
 │       ├── desktop/                # Wails bootstrap (desktop.go) + JS bindings (app.go)
+│       ├── mcp/                    # MCP server over stdio; each tool calls server.Routes() in-process
+│       ├── hook/                   # Claude Code SessionStart/Stop hooks used by claude-plugin/
+│       ├── planner/                # Focus tasks, meetings and pages (focus.json, file-locked across processes)
 │       ├── models/                 # Shared struct types: Repo, Config
 │       ├── shell/                  # exec.Command wrapper (RunCmd) + GetRepoInfoFromGit
 │       ├── plans/                  # Plans domain logic
@@ -69,6 +73,9 @@ stitch/
 │           ├── monitor/            # AI provider disk usage scanner + media cleanup
 │           ├── profile/            # Git config read/write + environment checks
 │           └── helpers/            # Shared handler utilities
+│
+├── claude-plugin/                  # Claude Code plugin: MCP server, stitch-focus skill, hooks
+├── .claude-plugin/marketplace.json # Lets Claude Code install the plugin from this repo
 │
 ├── client/                         # ── FRONTEND ──
 │   ├── index.html                  # Vite HTML shell
@@ -159,7 +166,7 @@ All Go logic lives inside `backend/`. Each feature area is a sub-package under `
 |------|---------|
 | New REST endpoint | Create `backend/internal/server/<feature>/handler.go`, register route in `router.go` |
 | Shared data types | Add struct to `backend/internal/models/models.go` |
-| Read/write config.json | Add functionality to `backend/internal/config/config.go` |
+| Read/write config.json | `config.Read()`; change it only through `config.Update()`, which locks the file |
 | Shell execution / CLI commands | Use `shell.RunCmd(command, workingDir)` from `backend/internal/shell/shell.go` |
 | Desktop-native bindings | Implement in `backend/internal/desktop/app.go` (exposed to JS via Wails runtime) |
 

@@ -10,7 +10,7 @@ async function send(method: string, url: string, body?: unknown) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
   return data;
 }
 
@@ -87,6 +87,13 @@ export function usePlanner(project: string) {
     load().then((b) => b && migrate(b));
   }, [load, migrate]);
 
+  // Refetch when the window regains focus, so edits made elsewhere (e.g. by Claude over MCP) show up.
+  useEffect(() => {
+    const onFocus = () => load();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [load]);
+
   const optimistic = async <T,>(apply: (b: Board) => Board, request: () => Promise<T>, settle?: (b: Board, result: T) => Board) => {
     const before = boardRef.current;
     if (before) setBoard(apply(before));
@@ -152,10 +159,11 @@ export function usePlanner(project: string) {
       setBoard((cur) => (cur ? { ...cur, pages: [page, ...cur.pages] } : cur));
       return page;
     },
-    updatePage: (id: string, patch: PagePatch) =>
+    /** With expectedUpdatedAt, rejects with status 409 if the page changed since that version. */
+    updatePage: (id: string, patch: PagePatch, expectedUpdatedAt?: string) =>
       optimistic(
         (b) => ({ ...b, pages: b.pages.map((p) => (p.id === id ? { ...p, ...patch } : p)) }),
-        () => send('PATCH', `/api/focus/pages/${id}`, patch) as Promise<Page>,
+        () => send('PATCH', `/api/focus/pages/${id}`, { ...patch, expectedUpdatedAt }) as Promise<Page>,
         (b, page) => ({ ...b, pages: b.pages.map((p) => (p.id === page.id ? page : p)) }),
       ),
     deletePage: (id: string) =>

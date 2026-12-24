@@ -61,6 +61,7 @@ func Routes() http.Handler {
 	mux.HandleFunc("DELETE /api/focus/meetings/{id}", planner.HandleDeleteMeeting)
 	mux.HandleFunc("GET /api/focus/meetings/{id}/ics", planner.HandleMeetingICS)
 	mux.HandleFunc("POST /api/focus/pages", planner.HandleCreatePage)
+	mux.HandleFunc("GET /api/focus/pages/{id}", planner.HandleGetPage)
 	mux.HandleFunc("PATCH /api/focus/pages/{id}", planner.HandleUpdatePage)
 	mux.HandleFunc("DELETE /api/focus/pages/{id}", planner.HandleDeletePage)
 	mux.HandleFunc("GET /api/ideas", ideas.HandleGetIdeasFiles)

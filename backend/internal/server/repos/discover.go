@@ -217,24 +217,25 @@ func HandleBulkRepos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := config.Read()
 	added, removed := 0, 0
 	failed := []map[string]string{}
-	for _, target := range body.Add {
-		if _, err := addRepoToConfig(&cfg, target, "", "", false); err != nil {
-			failed = append(failed, map[string]string{"target": target, "error": err.Error()})
-			continue
+	err := config.Update(func(cfg *models.Config) error {
+		for _, target := range body.Add {
+			if _, err := addRepoToConfig(cfg, target, "", "", false); err != nil {
+				failed = append(failed, map[string]string{"target": target, "error": err.Error()})
+				continue
+			}
+			added++
 		}
-		added++
-	}
-	for _, rm := range body.Remove {
-		if removeRepoFromConfig(&cfg, rm.Path, rm.Owner, rm.Name) {
-			removed++
+		for _, rm := range body.Remove {
+			if removeRepoFromConfig(cfg, rm.Path, rm.Owner, rm.Name) {
+				removed++
+			}
 		}
-	}
-
-	if added+removed > 0 && !config.Write(cfg) {
-		helpers.WriteJSONError(w, "Failed to save config.", http.StatusInternalServerError)
+		return nil
+	})
+	if err != nil {
+		writeSaveError(w, err)
 		return
 	}
 	helpers.WriteJSONResponse(w, map[string]interface{}{"added": added, "removed": removed, "failed": failed})

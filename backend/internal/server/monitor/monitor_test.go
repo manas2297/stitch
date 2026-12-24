@@ -22,6 +22,7 @@ func fakeClaude(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	root := filepath.Join(home, ".claude")
 	old := time.Now().AddDate(0, 0, -60)
 	write := func(rel string, size int, mod time.Time) {

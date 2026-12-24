@@ -4,6 +4,7 @@ package planner
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"stitch/internal/config"
+	"stitch/internal/datafile"
 )
 
 var (
@@ -114,15 +116,38 @@ func NewID() string {
 	return fmt.Sprintf("%x", b)
 }
 
-func now() string { return time.Now().Format(time.RFC3339) }
+// now is an RFC3339 timestamp with microseconds, so two updates in the same second stay distinct.
+func now() string { return time.Now().Format("2006-01-02T15:04:05.000000Z07:00") }
 
-func readDB() DB {
+// openDB loads the DB and holds it, for this process and others, until unlock is called.
+func openDB() (db DB, unlock func(), err error) {
+	mu.Lock()
+	release, err := datafile.Lock(dbFile())
+	if err != nil {
+		mu.Unlock()
+		return DB{}, nil, err
+	}
+	unlock = func() {
+		release()
+		mu.Unlock()
+	}
+	if db, err = readDB(); err != nil {
+		unlock()
+		return DB{}, nil, err
+	}
+	return db, unlock, nil
+}
+
+// readDB fails on an unreadable file instead of returning an empty DB, which the next write would persist.
+func readDB() (DB, error) {
 	var db DB
-	if data, err := os.ReadFile(dbFile()); err == nil {
-		if err := json.Unmarshal(data, &db); err != nil {
-			fmt.Printf("planner: parse error, starting empty: %v\n", err)
-			db = DB{}
-		}
+	data, err := os.ReadFile(dbFile())
+	if err == nil {
+		err = json.Unmarshal(data, &db)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// %v, not %w: callers treat os.ErrNotExist as "no such item".
+		return DB{}, fmt.Errorf("planner data in %s could not be read: %v", dbFile(), err)
 	}
 	if db.Tasks == nil {
 		db.Tasks = []Task{}
@@ -136,7 +161,7 @@ func readDB() DB {
 	if len(db.Notes) > 0 {
 		migrateNotes(&db)
 	}
-	return db
+	return db, nil
 }
 
 // migrateNotes turns each old scratchpad into a "Notes" page and persists right away,
@@ -158,17 +183,12 @@ func migrateNotes(db *DB) {
 	}
 }
 
-// writeDB writes via a temp file and rename so a crash never leaves half a file.
 func writeDB(db DB) error {
 	data, err := json.MarshalIndent(db, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := dbFile() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dbFile())
+	return datafile.Write(dbFile(), data)
 }
 
 func contains(list []string, v string) bool {
@@ -204,10 +224,12 @@ func cleanTags(tags []string) []string {
 }
 
 // GetBoard returns a project's tasks (by status order), meetings (by start) and note.
-func GetBoard(project string) Board {
-	mu.Lock()
-	defer mu.Unlock()
-	db := readDB()
+func GetBoard(project string) (Board, error) {
+	db, unlock, err := openDB()
+	if err != nil {
+		return Board{}, err
+	}
+	defer unlock()
 	b := Board{Tasks: []Task{}, Meetings: []Meeting{}, Pages: []Page{}}
 	for _, t := range db.Tasks {
 		if t.Project == project {
@@ -227,7 +249,7 @@ func GetBoard(project string) Board {
 	sort.SliceStable(b.Tasks, func(i, j int) bool { return b.Tasks[i].Order < b.Tasks[j].Order })
 	sort.SliceStable(b.Meetings, func(i, j int) bool { return b.Meetings[i].Start < b.Meetings[j].Start })
 	sort.SliceStable(b.Pages, func(i, j int) bool { return b.Pages[i].UpdatedAt > b.Pages[j].UpdatedAt })
-	return b
+	return b, nil
 }
 
 // TaskPatch holds optional fields; nil means "leave unchanged".
@@ -327,9 +349,11 @@ func (p TaskPatch) apply(t *Task) error {
 
 // CreateTasks adds tasks for a project in one write; new tasks go to the end of their column.
 func CreateTasks(project string, patches []TaskPatch) ([]Task, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	db := readDB()
+	db, unlock, err := openDB()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	maxOrder := 0.0
 	for _, t := range db.Tasks {
@@ -357,9 +381,11 @@ func CreateTasks(project string, patches []TaskPatch) ([]Task, error) {
 }
 
 func UpdateTask(id string, p TaskPatch) (Task, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	db := readDB()
+	db, unlock, err := openDB()
+	if err != nil {
+		return Task{}, err
+	}
+	defer unlock()
 	for i := range db.Tasks {
 		if db.Tasks[i].ID == id {
 			updated := db.Tasks[i]
@@ -375,9 +401,11 @@ func UpdateTask(id string, p TaskPatch) (Task, error) {
 }
 
 func DeleteTask(id string) error {
-	mu.Lock()
-	defer mu.Unlock()
-	db := readDB()
+	db, unlock, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i, t := range db.Tasks {
 		if t.ID == id {
 			db.Tasks = append(db.Tasks[:i], db.Tasks[i+1:]...)
@@ -388,9 +416,12 @@ func DeleteTask(id string) error {
 }
 
 func GetTask(id string) (Task, bool) {
-	mu.Lock()
-	defer mu.Unlock()
-	for _, t := range readDB().Tasks {
+	db, unlock, err := openDB()
+	if err != nil {
+		return Task{}, false
+	}
+	defer unlock()
+	for _, t := range db.Tasks {
 		if t.ID == id {
 			return t, true
 		}
@@ -453,22 +484,26 @@ func CreateMeeting(project string, p MeetingPatch) (Meeting, error) {
 	if p.Title == nil || p.Start == nil {
 		return Meeting{}, fmt.Errorf("title and start are required")
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	ts := now()
 	m := Meeting{ID: NewID(), Project: project, DurationMin: 30, Attendees: []string{}, CreatedAt: ts, UpdatedAt: ts}
 	if err := p.apply(&m); err != nil {
 		return Meeting{}, err
 	}
-	db := readDB()
+	db, unlock, err := openDB()
+	if err != nil {
+		return Meeting{}, err
+	}
+	defer unlock()
 	db.Meetings = append(db.Meetings, m)
 	return m, writeDB(db)
 }
 
 func UpdateMeeting(id string, p MeetingPatch) (Meeting, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	db := readDB()
+	db, unlock, err := openDB()
+	if err != nil {
+		return Meeting{}, err
+	}
+	defer unlock()
 	for i := range db.Meetings {
 		if db.Meetings[i].ID == id {
 			updated := db.Meetings[i]
@@ -484,9 +519,11 @@ func UpdateMeeting(id string, p MeetingPatch) (Meeting, error) {
 }
 
 func DeleteMeeting(id string) error {
-	mu.Lock()
-	defer mu.Unlock()
-	db := readDB()
+	db, unlock, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i, m := range db.Meetings {
 		if m.ID == id {
 			db.Meetings = append(db.Meetings[:i], db.Meetings[i+1:]...)
@@ -497,9 +534,12 @@ func DeleteMeeting(id string) error {
 }
 
 func GetMeeting(id string) (Meeting, bool) {
-	mu.Lock()
-	defer mu.Unlock()
-	for _, m := range readDB().Meetings {
+	db, unlock, err := openDB()
+	if err != nil {
+		return Meeting{}, false
+	}
+	defer unlock()
+	for _, m := range db.Meetings {
 		if m.ID == id {
 			return m, true
 		}
@@ -509,11 +549,17 @@ func GetMeeting(id string) (Meeting, bool) {
 
 // PagePatch holds optional page fields; nil means "leave unchanged".
 type PagePatch struct {
+	// ExpectedUpdatedAt rejects the update with ErrStale if the page changed since that version.
+	ExpectedUpdatedAt *string `json:"expectedUpdatedAt"`
+
 	Title   *string `json:"title"`
 	Icon    *string `json:"icon"`
 	Content *string `json:"content"`
 	Pinned  *bool   `json:"pinned"`
 }
+
+// ErrStale is returned when a page changed after the version the caller edited.
+var ErrStale = errors.New("this page was changed by someone else since it was read; read it again and reapply the change")
 
 const maxPageBytes = 5 << 20
 
@@ -540,25 +586,32 @@ func (p PagePatch) apply(pg *Page) error {
 }
 
 func CreatePage(project string, p PagePatch) (Page, error) {
-	mu.Lock()
-	defer mu.Unlock()
 	ts := now()
 	pg := Page{ID: NewID(), Project: project, CreatedAt: ts, UpdatedAt: ts}
 	if err := p.apply(&pg); err != nil {
 		return Page{}, err
 	}
-	db := readDB()
+	db, unlock, err := openDB()
+	if err != nil {
+		return Page{}, err
+	}
+	defer unlock()
 	db.Pages = append(db.Pages, pg)
 	return pg, writeDB(db)
 }
 
 func UpdatePage(id string, p PagePatch) (Page, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	db := readDB()
+	db, unlock, err := openDB()
+	if err != nil {
+		return Page{}, err
+	}
+	defer unlock()
 	for i := range db.Pages {
 		if db.Pages[i].ID == id {
 			updated := db.Pages[i]
+			if p.ExpectedUpdatedAt != nil && *p.ExpectedUpdatedAt != updated.UpdatedAt {
+				return Page{}, ErrStale
+			}
 			if err := p.apply(&updated); err != nil {
 				return Page{}, err
 			}
@@ -570,10 +623,26 @@ func UpdatePage(id string, p PagePatch) (Page, error) {
 	return Page{}, os.ErrNotExist
 }
 
+func GetPage(id string) (Page, error) {
+	db, unlock, err := openDB()
+	if err != nil {
+		return Page{}, err
+	}
+	defer unlock()
+	for _, p := range db.Pages {
+		if p.ID == id {
+			return p, nil
+		}
+	}
+	return Page{}, os.ErrNotExist
+}
+
 func DeletePage(id string) error {
-	mu.Lock()
-	defer mu.Unlock()
-	db := readDB()
+	db, unlock, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i, p := range db.Pages {
 		if p.ID == id {
 			db.Pages = append(db.Pages[:i], db.Pages[i+1:]...)

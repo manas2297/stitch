@@ -21,12 +21,16 @@ func DataDir() string {
 	return dir
 }
 
+// SkipLegacyImport stops DataFile from importing from the working directory. `stitch mcp`
+// and `stitch hook` run inside other projects, whose config.json is not Stitch's.
+var SkipLegacyImport bool
+
 // DataFile returns the path of name inside DataDir. On first use it copies over a
 // file of the same name that older builds kept in the working directory (or the repo
 // root, which is the parent of backend/ under `wails dev`).
 func DataFile(name string) string {
 	path := filepath.Join(DataDir(), name)
-	if _, err := os.Stat(path); err == nil {
+	if _, err := os.Stat(path); err == nil || SkipLegacyImport {
 		return path
 	}
 	for _, legacy := range []string{name, filepath.Join("..", name)} {

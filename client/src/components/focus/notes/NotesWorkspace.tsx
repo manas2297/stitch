@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, EllipsisVertical, FilePlus2, Loader2, Pin, PinOff, Search, Trash2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -6,13 +6,15 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ageOf } from '@/lib/age';
+import { plainText } from '@/lib/noteContent';
+import { createPageSync } from '@/lib/pageSync';
 import type { Page } from '@/lib/planner';
 import type { Planner } from '@/lib/usePlanner';
 import { cn } from '@/lib/utils';
 import { confirmDialog } from '../../../helper/confirm';
 import { useToast } from '../../Toast';
 import { PAGE_ICONS, TEMPLATES } from './commands';
-import RichEditor, { plainText } from './RichEditor';
+import RichEditor from './RichEditor';
 
 const pageTitle = (p: Page) => p.title || 'Untitled';
 const storageKey = (project: string) => `stitch.notes.page.${project}`;
@@ -67,18 +69,32 @@ function PageView({ page, planner, onDelete }: { page: Page; planner: Planner; o
   const [words, setWords] = useState(0);
   const [saving, setSaving] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
 
-  useEffect(() => setTitle(page.title), [page.id]);
+  useEffect(() => setTitle(page.title), [page.id, page.title]);
 
-  const save = async (patch: Partial<Page>) => {
-    setSaving('saving');
-    try {
-      await planner.updatePage(page.id, patch);
-      setSaving('saved');
-    } catch (err) {
-      setSaving('error');
-      toast(`Not saved: ${err.message}`, 'error');
-    }
-  };
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  const [sync] = useState(() =>
+    createPageSync<Partial<Page>>(page, {
+      update: (patch, expectedUpdatedAt) => planner.updatePage(page.id, patch, expectedUpdatedAt),
+      keepCopy: async (content) => {
+        const copyTitle = `${pageTitle(pageRef.current)} (conflicted copy)`;
+        await planner.createPage({ title: copyTitle, icon: pageRef.current.icon, content });
+        await planner.reload();
+        toast(`This page was changed elsewhere. Your text was saved as "${copyTitle}".`, 'info');
+      },
+      onStatus: (status, err) => {
+        setSaving(status);
+        if (err) toast(`Not saved: ${err.message}`, 'error');
+      },
+    }),
+  );
+  const save = sync.save;
+  // Reopening the editor flushes its unsaved text against the version it was opened with.
+  const [editorKey, setEditorKey] = useState(0);
+  useEffect(() => {
+    if (sync.receive(page)) setEditorKey((k) => k + 1);
+  }, [page.content, page.updatedAt]);
+  const version = sync.version();
 
   return (
     <article className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-2 sm:px-8">
@@ -144,11 +160,11 @@ function PageView({ page, planner, onDelete }: { page: Page; planner: Planner; o
       />
       <div className="pt-3 pb-24">
         <RichEditor
-          key={page.id}
+          key={editorKey}
           content={page.content}
           autoFocus={!page.content}
           onStats={(s) => setWords(s.words)}
-          onChange={(content) => save({ content })}
+          onChange={(content) => save({ content }, version)}
           onCreateTask={async (taskTitle) => {
             try {
               await planner.createTasks([{ title: taskTitle, status: 'todo', tags: ['notes'] }]);

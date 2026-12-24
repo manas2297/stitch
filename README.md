@@ -59,11 +59,13 @@ Configure global Git properties (`user.name`, `user.email`) and run environment 
 ```
 stitch/
   backend/                   ← Go backend + Wails desktop shell
-    main.go                  ← Entrypoint: starts the desktop app
+    main.go                  ← Entrypoint: starts the desktop app, `mcp` or `hook`
     internal/
       config/                ← config.json read/write + ~/.stitch data dir
       models/                ← Shared struct types (Repo, Config)
       shell/                 ← exec.Command wrapper + Git/gh CLI helpers
+      mcp/                   ← MCP server over stdio (`stitch mcp`)
+      hook/                  ← Claude Code hooks (`stitch hook`)
       build/                 ← build/lint runner (streams output as Wails events)
       server/                ← /api handlers, served in-process to the webview
         router.go            ← Route registration
@@ -77,6 +79,7 @@ stitch/
         monitor/             ← AI provider disk usage + cleanup
         profile/             ← Git config read/write
       desktop/               ← Wails app bootstrap + JS bindings (app.go)
+  claude-plugin/             ← Claude Code plugin (MCP server, skill, hooks)
   client/                    ← Vite + React 19 + TypeScript frontend
     src/
       store/useAppStore.ts   ← Zustand global state + apiFetch
@@ -182,6 +185,70 @@ Output: **`backend/build/bin/Stitch.app`** on macOS (`Stitch.exe` on Windows).
 ```bash
 npm test   # go test ./... in backend/
 ```
+
+### MCP server (Claude Desktop / Claude Code)
+
+The built binary doubles as an MCP server: `Stitch mcp` serves tools over stdio instead of opening the window. It works on the same `~/.stitch` data as the app, and the app picks up changes when its window regains focus.
+
+| Tool | What it does |
+| --- | --- |
+| `get_focus`, `set_focus` | Read or change the focus project |
+| `list_repos` | List tracked repositories |
+| `list_tasks`, `create_tasks`, `update_task` | Read and edit the Focus planner board |
+| `list_pages`, `get_page` | List notes pages, read one |
+| `create_page`, `update_page` | Add or change a notes page (HTML or plain text) |
+| `create_diagram` | Add an Architecture drawing from laid-out shapes and arrows (or Mermaid as a fallback); it becomes editable shapes when first opened |
+
+Tools that take an optional `repo` (`owner/name`, or the path of the repo or a folder in it) default to the focus project.
+
+Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "stitch": {
+      "command": "/path/to/stitch/backend/build/bin/Stitch.app/Contents/MacOS/Stitch",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Claude Code (`.mcp.json` in a project, or `claude mcp add stitch -- /path/to/Stitch mcp`):
+
+```json
+{
+  "mcpServers": {
+    "stitch": {
+      "command": "/path/to/stitch/backend/build/bin/Stitch.app/Contents/MacOS/Stitch",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+On Windows, point `command` at `Stitch.exe`.
+
+### Claude Code plugin
+
+The plugin in [`claude-plugin/`](./claude-plugin) keeps the Focus board current while you work in Claude Code, so you don't need the MCP config above. It adds:
+
+- the **MCP server**
+- a **skill** that tells Claude to move the matching task along, add follow-ups to the backlog, and maintain a pinned "Project context" page for the repo
+- two **hooks**: one tells Claude at session start that the repo is tracked, the other asks for an update if files changed and nothing in Stitch did. It asks at most once per set of changes, and an update covers everything changed up to the end of that turn. Both do nothing in repos Stitch doesn't track.
+
+Install the current Stitch app and open it once; the hooks stay off until you do. Don't use the plugin with an older build: it doesn't know the `mcp` argument and opens its window at every session start. Then in Claude Code:
+
+```
+/plugin marketplace add manas2297/stitch
+/plugin install stitch@stitch
+```
+
+The plugin runs `/Applications/Stitch.app/Contents/MacOS/Stitch`. If yours is elsewhere, export `STITCH_BIN` with its full path in the shell you start Claude Code from. This is required on Windows, where the hooks also need Git Bash.
+
+Known limits: git worktrees outside the tracked repo's folder count as untracked, and when two sessions share a checkout, either one's changes and Stitch updates count for both.
+
+To turn the hooks off, set `"disableAllHooks": true` in `~/.claude/settings.json`; this covers every hook, not only Stitch's. To keep other hooks, disable the plugin in `/plugin` and use the MCP config above.
 
 ---
 

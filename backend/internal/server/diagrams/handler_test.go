@@ -20,6 +20,7 @@ func call(t *testing.T, h http.HandlerFunc, method, target, body string) *httpte
 
 func TestDiagramPathRejectsBadNames(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	for _, name := range []string{"", "../x", "a/b", `a\b`, ".hidden", strings.Repeat("a", 101)} {
 		if _, _, err := diagramPath("", name); err == nil {
 			t.Errorf("name %q should be rejected", name)
@@ -36,6 +37,7 @@ func TestDiagramPathRejectsBadNames(t *testing.T) {
 func TestPersonalLifecycle(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	dir := filepath.Join(home, ".stitch", "diagrams", "personal")
 
 	if rec := call(t, HandleCreate, "POST", "/api/diagrams", `{"name":"Backend"}`); rec.Code != 200 {
@@ -86,6 +88,7 @@ func TestPersonalLifecycle(t *testing.T) {
 
 func TestLibrary(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	if rec := call(t, HandleGetLibrary, "GET", "/api/diagrams/library", ""); !strings.Contains(rec.Body.String(), `"stitchdrawlib"`) {
 		t.Errorf("default library = %s", rec.Body)
 	}

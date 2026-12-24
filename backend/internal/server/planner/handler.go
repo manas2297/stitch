@@ -48,6 +48,10 @@ func writeErr(w http.ResponseWriter, err error) {
 		helpers.WriteJSONError(w, "Not found.", http.StatusNotFound)
 		return
 	}
+	if errors.Is(err, store.ErrStale) {
+		helpers.WriteJSONError(w, err.Error(), http.StatusConflict)
+		return
+	}
 	helpers.WriteJSONError(w, err.Error(), http.StatusBadRequest)
 }
 
@@ -56,7 +60,12 @@ func HandleGetBoard(w http.ResponseWriter, r *http.Request) {
 	if !requireProject(w, project) {
 		return
 	}
-	helpers.WriteJSONResponse(w, store.GetBoard(project))
+	board, err := store.GetBoard(project)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	helpers.WriteJSONResponse(w, board)
 }
 
 func HandleCreateTasks(w http.ResponseWriter, r *http.Request) {
@@ -294,6 +303,15 @@ func HandleCreatePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
+	helpers.WriteJSONResponse(w, p)
+}
+
+func HandleGetPage(w http.ResponseWriter, r *http.Request) {
+	p, err := store.GetPage(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	helpers.WriteJSONResponse(w, p)
 }
 
