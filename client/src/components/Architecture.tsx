@@ -64,10 +64,11 @@ function readPrefs(): { repo?: string; drawing?: Record<string, string> } {
   }
 }
 
-function writePrefs(repo: string, drawing: string | null) {
+/** `selectRepo` also makes this the scope the Architecture tab opens with. */
+function writePrefs(repo: string, drawing: string | null, selectRepo: boolean) {
   try {
     const prefs = readPrefs();
-    prefs.repo = repo;
+    if (selectRepo) prefs.repo = repo;
     prefs.drawing = { ...prefs.drawing, [repo]: drawing ?? '' };
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   } catch {
@@ -81,10 +82,16 @@ function uniqueName(base: string, files: DrawingInfo[]) {
   for (let i = 2; ; i++) if (!taken.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
 }
 
-export default function Architecture() {
+/**
+ * Drawings for a repo or the personal scope. With `fixedRepo` (a focus value: local path or owner/name)
+ * it shows only that repo's drawings and drops the page title and repo picker, for embedding in Focus.
+ */
+export default function Architecture({ fixedRepo }: { fixedRepo?: string }) {
   const toast = useToast();
   const repos = useAppStore((s) => s.repos);
-  const [repo, setRepo] = useState<string>(() => readPrefs().repo ?? '');
+  const [pickedRepo, setPickedRepo] = useState<string>(() => readPrefs().repo ?? '');
+  const embedded = fixedRepo !== undefined;
+  const repo = fixedRepo ?? pickedRepo;
   const [files, setFiles] = useState<DrawingInfo[]>([]);
   const [dir, setDir] = useState('');
   const [active, setActive] = useState<string | null>(null);
@@ -132,7 +139,7 @@ export default function Architecture() {
   }, [repo, refresh]);
 
   useEffect(() => {
-    writePrefs(repo, active);
+    writePrefs(repo, active, !embedded);
     if (!active) return;
     let cancelled = false;
     setSceneLoading(true);
@@ -144,7 +151,7 @@ export default function Architecture() {
     return () => {
       cancelled = true;
     };
-  }, [repo, active]);
+  }, [repo, active, embedded]);
 
   const onSaved = useCallback(() => {
     const now = new Date().toISOString();
@@ -225,7 +232,12 @@ export default function Architecture() {
   return (
     <section
       id="architecture-section"
-      className="flex min-w-0 h-[calc(100dvh-3.5rem-1.5rem)] flex-col gap-3 sm:h-[calc(100dvh-3.5rem-2.5rem)] lg:h-[calc(100dvh-3.5rem-4rem)]"
+      className={cn(
+        'flex min-w-0 flex-col gap-3',
+        embedded
+          ? 'h-[calc(100dvh-15rem)] min-h-[30rem]'
+          : 'h-[calc(100dvh-3.5rem-1.5rem)] sm:h-[calc(100dvh-3.5rem-2.5rem)] lg:h-[calc(100dvh-3.5rem-4rem)]',
+      )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -237,13 +249,21 @@ export default function Architecture() {
           >
             {listOpen ? <PanelLeftClose /> : <PanelLeftOpen />}
           </Button>
-          <h2 className="truncate text-xl font-bold tracking-tight sm:text-2xl">Architecture</h2>
-          {active && <span className="text-muted-foreground hidden truncate text-sm sm:inline">/ {active}</span>}
+          {embedded ? (
+            <h3 className="truncate text-sm font-semibold">{active ?? 'Diagrams'}</h3>
+          ) : (
+            <>
+              <h2 className="truncate text-xl font-bold tracking-tight sm:text-2xl">Architecture</h2>
+              {active && <span className="text-muted-foreground hidden truncate text-sm sm:inline">/ {active}</span>}
+            </>
+          )}
         </div>
         <div className="flex w-full items-center gap-2 sm:w-auto">
-          <div className="min-w-0 flex-1 sm:flex-none">
-            <RepoSelect repos={repos} value={repo} onChange={setRepo} allLabel="Personal drawings" />
-          </div>
+          {!embedded && (
+            <div className="min-w-0 flex-1 sm:flex-none">
+              <RepoSelect repos={repos} value={repo} onChange={setPickedRepo} allLabel="Personal drawings" />
+            </div>
+          )}
           <Button
             size="sm"
             variant="outline"

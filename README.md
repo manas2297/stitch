@@ -31,7 +31,7 @@ A floating panel lets you switch between three energy modes that filter which ta
 ### 🎯 Focus Workspace
 Deep-work mode for your currently focused repo. Includes:
 - **File explorer** — browse local or remote repo contents and view file contents inline.
-- **Architecture Diagram** — interactive node-edge canvas (powered by React Flow) to sketch and persist your repo's architecture.
+- **Diagrams** — the focused repo's StitchDraw drawings, the same ones the Architecture tab shows for that repo.
 - **Focus Checklist** — per-project task list persisted to `localStorage`.
 - **Focus Scratchpad** — freeform markdown notes scoped to the active project.
 - **Pomodoro Timer** — 25/5/15 work-break cycles with chime, session counter, and `localStorage` persistence.
@@ -128,7 +128,7 @@ User data (tracked repos, planner, diagrams, ideas for web-only repos) lives in 
 ### Prerequisites
 
 - **Go 1.25+**
-- **Node.js 20+**
+- **Node.js 24+**
 - **Wails v2.17.0** (see below)
 - **GitHub CLI** installed and authenticated:
 

@@ -34,7 +34,9 @@ func stitchDir() (string, error) {
 	return filepath.Join(config.DataDir(), "diagrams"), nil
 }
 
-// scopeDir resolves the directory for a scope ("" = personal, otherwise "owner/name" of a tracked repo).
+// scopeDir resolves the directory for a scope ("" = personal, otherwise a tracked repo's
+// "owner/name" or absolute local path). A path also covers repos without a GitHub remote and picks the
+// right one of several clones.
 func scopeDir(repo string) (string, error) {
 	base, err := stitchDir()
 	if err != nil {
@@ -42,6 +44,14 @@ func scopeDir(repo string) (string, error) {
 	}
 	if repo == "" {
 		return filepath.Join(base, "personal"), nil
+	}
+	if filepath.IsAbs(repo) {
+		cfg := config.Read()
+		r := helpers.FindRepoByPathOrOwnerName(&cfg, repo)
+		if r == nil {
+			return "", errors.New("repository not found in workspace")
+		}
+		return filepath.Join(r.Path, "docs", "diagrams"), nil
 	}
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok || owner == "" || name == "" {

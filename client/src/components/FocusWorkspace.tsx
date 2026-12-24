@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
-import { CalendarRange, ChevronsUpDown, Code2, Kanban, NotebookPen, RefreshCw, Sun, Target } from 'lucide-react';
+import { CalendarRange, ChevronsUpDown, Code2, Kanban, NotebookPen, RefreshCw, Shapes, Sun, Target } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -10,6 +10,7 @@ import { isFocusRepo } from '@/lib/focus';
 import { isOverdue, toLocalISO, todayStr, type Meeting, type Task } from '@/lib/planner';
 import { usePlanner } from '@/lib/usePlanner';
 import useAppStore from '../store/useAppStore';
+import Architecture from './Architecture';
 import CalendarView from './focus/CalendarView';
 import FocusHeader, { ProjectSwitcher } from './focus/FocusHeader';
 import MeetingDialog, { type MeetingTarget } from './focus/MeetingDialog';
@@ -22,7 +23,7 @@ import { ErrorMessage } from './layout/LoadingState';
 // CodeMirror and its language packs are only needed on the Code tab.
 const CodeWorkspace = lazy(() => import('./focus/code/CodeWorkspace'));
 
-type Tab = 'today' | 'tasks' | 'calendar' | 'notes' | 'code';
+type Tab = 'today' | 'tasks' | 'calendar' | 'notes' | 'diagrams' | 'code';
 const TAB_KEY = 'stitch.focus.tab';
 
 /** Next half hour from now — the default start for a new meeting. */
@@ -113,13 +114,16 @@ function Planner({ repo, repos, project, projectLabel, hasRemote, onSwitch }: { 
             <TabsTrigger value="notes" className={TAB_TRIGGER}>
               <NotebookPen /> Notes
             </TabsTrigger>
+            <TabsTrigger value="diagrams" className={TAB_TRIGGER}>
+              <Shapes /> Diagrams
+            </TabsTrigger>
             <TabsTrigger value="code" className={TAB_TRIGGER}>
               <Code2 /> Code
             </TabsTrigger>
           </TabsList>
         </div>
 
-        {!planner.board && tab !== 'code' ? (
+        {!planner.board && tab !== 'code' && tab !== 'diagrams' ? (
           <div className="flex flex-col gap-4">
             <Skeleton className="h-10 w-full max-w-md" />
             <Skeleton className="h-80 w-full" />
@@ -138,6 +142,9 @@ function Planner({ repo, repos, project, projectLabel, hasRemote, onSwitch }: { 
             <TabsContent value="notes">{planner.board && <NotesWorkspace planner={planner} project={project} />}</TabsContent>
           </>
         )}
+        <TabsContent value="diagrams">
+          <Architecture fixedRepo={project} />
+        </TabsContent>
         <TabsContent value="code">
           <Suspense fallback={<Skeleton className="h-96 w-full" />}>
             <CodeWorkspace focusProject={project} />

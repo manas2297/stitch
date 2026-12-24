@@ -9,7 +9,25 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"stitch/internal/config"
+	"stitch/internal/models"
 )
+
+// TestMain points HOME at a temp folder and resolves the config path there. The path is resolved once
+// per process, so doing it inside a test would tie it to that test's own temp folder.
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "stitch-diagrams-*")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home) // HOME on Windows
+	config.Read()
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
 
 func call(t *testing.T, h http.HandlerFunc, method, target, body string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -98,5 +116,30 @@ func TestLibrary(t *testing.T) {
 	}
 	if rec := call(t, HandleGetLibrary, "GET", "/api/diagrams/library", ""); rec.Body.String() != lib {
 		t.Errorf("library roundtrip = %s", rec.Body)
+	}
+}
+
+func TestScopeDirByLocalPath(t *testing.T) {
+	home := t.TempDir()
+	first, second, noRemote := filepath.Join(home, "first"), filepath.Join(home, "second"), filepath.Join(home, "plain")
+	if err := config.Update(func(cfg *models.Config) error {
+		cfg.Repos = []models.Repo{
+			{Owner: "o", Name: "r", Path: first},
+			{Owner: "o", Name: "r", Path: second},
+			{Path: noRemote},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{first, second, noRemote} {
+		if dir, err := scopeDir(p); err != nil || dir != filepath.Join(p, "docs", "diagrams") {
+			t.Errorf("scopeDir(%q) = %q, %v", p, dir, err)
+		}
+	}
+	for _, p := range []string{home, filepath.Join(first, "sub"), first + "/../../etc"} {
+		if _, err := scopeDir(p); err == nil {
+			t.Errorf("untracked path %q should be rejected", p)
+		}
 	}
 }
